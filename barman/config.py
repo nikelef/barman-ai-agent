@@ -6,7 +6,7 @@ from pathlib import Path
 @dataclass
 class Config:
     data_dir: Path = field(default_factory=lambda: Path(os.getenv("BARMAN_DATA_DIR", "data")))
-    public_url: str = field(default_factory=lambda: os.getenv("BARMAN_PUBLIC_URL", "http://127.0.0.1:8787").rstrip("/"))
+    public_url: str = field(default_factory=lambda: (os.getenv("BARMAN_PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8787").rstrip("/"))
     admin_token: str = field(default_factory=lambda: os.getenv("BARMAN_ADMIN_TOKEN", ""))
     autostart: bool = field(default_factory=lambda: os.getenv("BARMAN_AUTOSTART", "true").lower() == "true")
     network_timeout: float = 12.0

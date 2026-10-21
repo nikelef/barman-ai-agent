@@ -13,5 +13,8 @@ if env_file.exists():
 os.environ.setdefault("BARMAN_DATA_DIR", str(root / "data"))
 os.environ.setdefault("BARMAN_HOST", "127.0.0.1")
 os.environ["BARMAN_PUBLIC_URL"] = "http://127.0.0.1:8787"
-runpy.run_module("barman", run_name="__main__")
+if os.getenv("BARMAN_CLOUD_URL"):
+    runpy.run_path(str(root / "scripts" / "cloud_schedule.py"), run_name="__main__")
+else:
+    runpy.run_module("barman", run_name="__main__")
 
