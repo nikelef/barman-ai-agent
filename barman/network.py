@@ -57,8 +57,11 @@ class SafeHTTP:
                 host_ip = f"[{ip}]" if ":" in ip else ip
                 pinned = urlunsplit(("https", host_ip, p.path, p.query, ""))
                 self.requests += 1
+                headers = {"Host": p.hostname}
+                if isinstance(body, dict) and body.get("method") == "SendMessage":
+                    headers["A2A-Version"] = "1.0"
                 async with self.client.stream(method, pinned, json=body if body is not None else None,
-                                              headers={"Host": p.hostname},
+                                              headers=headers,
                                               extensions={"sni_hostname": p.hostname}) as r:
                     if r.status_code in (301, 302, 303, 307, 308):
                         if method != "GET":

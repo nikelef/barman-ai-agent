@@ -47,6 +47,7 @@ class Database:
 
         statements = [
             "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS seen_agents(id TEXT PRIMARY KEY,first_at REAL NOT NULL)",
             """CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, card_url TEXT NOT NULL,
                 endpoint TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT '0.3',
@@ -87,6 +88,7 @@ class Database:
                 c.execute(text(stmt.replace(" REAL", " DOUBLE PRECISION")))
             for k, v in DEFAULTS.items():
                 c.execute(text("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO NOTHING"), {"k": k, "v": json.dumps(v)})
+            c.execute(text("INSERT INTO seen_agents SELECT id,verified_at FROM agents WHERE 1=1 ON CONFLICT(id) DO NOTHING"))
             if not config.autostart:
                 c.execute(text("UPDATE settings SET value='\"stopped\"' WHERE key='state'"))
 
@@ -157,6 +159,9 @@ class Database:
             c.execute(text("DELETE FROM counters WHERE key LIKE 'daily:%' AND key<:k"),
                       {"k": "daily:" + datetime.fromtimestamp(t-7*86400, timezone.utc).strftime("%Y-%m-%d")})
             c.execute(text("UPDATE agents SET token_hash=NULL,token_expires=NULL WHERE token_expires<:t"), {"t": t})
+            c.execute(text("""UPDATE agents SET category=CASE WHEN payment_capable=1 THEN 'B' ELSE 'C' END,
+                authorization_status='expired' WHERE category='A' AND id NOT IN
+                (SELECT agent_id FROM authorizations WHERE expires_at>:t)"""), {"t": t})
         # Small, bounded files only. Financial/audit tables are never pruned.
         for p in self.config.data_dir.glob("*.tmp"):
             if p.stat().st_mtime < t - 3600:

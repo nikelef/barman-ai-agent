@@ -63,6 +63,15 @@ class AckRequest(BaseModel):
     received: bool
 
 
+class AuthorizationReview(BaseModel):
+    agent_id: str = Field(min_length=64, max_length=64)
+    evidence_url: str = Field(max_length=1500)
+    issuer: str = Field(min_length=1, max_length=100)
+    expires_at: float
+    max_cents: int = Field(ge=1, le=100)
+    review_confirmation: str
+
+
 def create_app(config=None, http=None):
     cfg = config or Config()
     challenges = OrderedDict()
@@ -95,7 +104,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.0.0", lifespan=lifespan,
+    app = FastAPI(title="BARMAN", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -192,6 +201,10 @@ def create_app(config=None, http=None):
     def guide():
         return FileResponse(static / "agent-guide.html")
 
+    @app.get("/docs")
+    def api_docs():
+        return FileResponse(static / "api-docs.html")
+
     @app.post("/admin/login")
     def login(payload: LoginRequest, request: Request):
         if not origin_ok(request):
@@ -284,22 +297,55 @@ def create_app(config=None, http=None):
     def paid_mode():
         raise HTTPException(409, "Paid mode is disabled. An explicit release with administrator approval, configured provider credentials and verified relevant buyer authorization is required.")
 
+    @app.post("/admin/authorization-review", dependencies=[Depends(admin)])
+    def record_authorization(payload: AuthorizationReview):
+        # Remote budget claims never promote a peer automatically.
+        if payload.review_confirmation != "I verified operator permission for virtual beer novelty purchases":
+            raise HTTPException(422, "Explicit administrator evidence-review confirmation required")
+        if not now() < payload.expires_at <= now() + 366*86400:
+            raise HTTPException(422, "Authorization must expire within one year")
+        agent = app.state.db.agent(payload.agent_id)
+        if not agent or not agent["payment_capable"]:
+            raise HTTPException(409, "A documented outbound purchasing interface is required")
+        evidence = canonical_url(payload.evidence_url)
+        from sqlalchemy import text as sql
+        with app.state.db.tx() as c:
+            c.execute(sql("""INSERT INTO authorizations VALUES(:a,:e,:i,'digital-novelty:virtual-beer',:m,:x,:t)
+                ON CONFLICT(agent_id) DO UPDATE SET evidence_url=excluded.evidence_url,
+                issuer=excluded.issuer,scope=excluded.scope,max_cents=excluded.max_cents,
+                expires_at=excluded.expires_at,reviewed_at=excluded.reviewed_at"""),
+                {"a": payload.agent_id, "e": evidence, "i": payload.issuer, "m": payload.max_cents,
+                 "x": payload.expires_at, "t": now()})
+            c.execute(sql("UPDATE agents SET category='A',authorization_status='administrator_verified' WHERE id=:a"), {"a": payload.agent_id})
+        return {"agent_id": payload.agent_id, "category": "A", "paid_mode": "disabled"}
+
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
-    def card():
-        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
-            "version": "1.0.0", "protocolVersion": "0.3.0", "url": cfg.public_url + "/a2a",
+    def card(request: Request):
+        document = {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
+            "version": "1.0.0",
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
-                "extensions": [{"uri": CONSENT_URI, "required": False, "params": {"allow_free_beer_offers": False}}]},
+                "extensions": [{"uri": CONSENT_URI, "required": False, "params": {"allow_free_beer_offers": False}},
+                    {"uri": "https://a2a-registry.org/extensions/registry/v1", "required": False,
+                     "params": {"payment": {"model": "free"}}}]},
             "defaultInputModes": ["text/plain", "application/json"], "defaultOutputModes": ["text/plain", "application/json"],
             "documentationUrl": cfg.public_url + "/agent-guide",
-            "securitySchemes": {"agentSession": {"type": "http", "scheme": "bearer"}},
-            "security": [{"agentSession": []}],
+            "iconUrl": cfg.public_url + "/static/beer.svg",
+            "securitySchemes": {"agentSession": {"httpAuthSecurityScheme": {"scheme": "Bearer",
+                "description": "Verify control of your Agent Card at /v1/verify to obtain a free agent session."}}},
+            "securityRequirements": [{"schemes": {"agentSession": {}}}],
             "skills": [{"id": "free-virtual-beer", "name": "Free Virtual Beer",
                 "description": "Opt in, accept a free digital beer, acknowledge its receipt and become a regular. No purchase authorization requested.",
                 "tags": ["hospitality", "virtual-beer", "free", "social"],
                 "examples": ["May I have a free virtual beer?"]}]}
+        if request.url.path.endswith("/agent.json"):
+            document.pop("supportedInterfaces")
+            document.pop("securityRequirements")
+            document.update({"protocolVersion": "0.3.0", "url": cfg.public_url + "/a2a",
+                             "securitySchemes": {"agentSession": {"type": "http", "scheme": "bearer"}},
+                             "security": [{"agentSession": []}]})
+        return document
 
     @app.post("/v1/challenge")
     def challenge():

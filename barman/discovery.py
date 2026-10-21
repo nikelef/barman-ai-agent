@@ -75,9 +75,13 @@ class Discovery:
                 :payment_capable,:permitted,:verified_at,:source)
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,card_url=excluded.card_url,
                 protocol=excluded.protocol,payment_capable=excluded.payment_capable,
-                category=CASE WHEN agents.category='A' THEN 'A' ELSE excluded.category END,
+                category=CASE WHEN excluded.payment_capable=1 AND EXISTS
+                    (SELECT 1 FROM authorizations WHERE agent_id=excluded.id AND expires_at>:verified_at)
+                    THEN 'A' ELSE excluded.category END,
                 permitted=excluded.permitted,verified_at=excluded.verified_at"""), agent)
-            if not existing:
+            first_seen = c.execute(text("INSERT INTO seen_agents VALUES(:id,:t) ON CONFLICT(id) DO NOTHING"),
+                                   {"id": agent["id"], "t": now()})
+            if first_seen.rowcount:
                 self.db.inc("discovered_total", conn=c)
         return self.db.agent(agent["id"])
 
@@ -97,6 +101,10 @@ class Discovery:
                 source_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
                 data = await self.http.json(source_url)
                 entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
+                if query and not entries:
+                    both_url = urlunsplit((p.scheme, p.netloc, p.path, "payment_direction=both", ""))
+                    data = await self.http.json(both_url)
+                    entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
                 if query and not entries:
                     # No spend-capable matches is a real result; continue discovering C peers.
                     data = await self.http.json(source)

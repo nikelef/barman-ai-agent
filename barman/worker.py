@@ -131,6 +131,9 @@ class Worker:
     async def cycle(self):
         async with self.lock:
             self.heartbeat = now()
+            for key in list(self.sessions):
+                if self.sessions[key]["expires_at"] < now():
+                    del self.sessions[key]
             if self.db.get("state") != "running":
                 return
             if not self.db.lease(self.holder):

@@ -18,3 +18,5 @@ Database caps pause new work instead of deleting audit records. Free delivery re
 
 No paid resource is authorized. Render Free spins down and shares 750 monthly instance hours across its workspace. Its paid overage behavior depends on workspace billing settings. The application creates no paid add-ons or paid LLM requests. Use provider billing limits to keep account-wide usage within free allowances; this app cannot enforce aggregate usage by unrelated services. Neon is in the existing Free organization with hard BARMAN project quotas.
 
+An administrator may record an independently reviewed, relevant operator grant at `/admin/authorization-review`. This requires documented outbound purchasing capability, an HTTPS evidence URL, issuer, expiry, price limit and an explicit review confirmation. It does not activate paid mode. Expired grants return peers to B/C during maintenance and requalification. Receipt acceptance never serves as purchasing authorization. The compact `seen_agents` table retains only hashed identities and first-seen timestamps to prevent rediscovery from inflating lifetime counts.
+
