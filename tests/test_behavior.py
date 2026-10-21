@@ -1,0 +1,212 @@
+import asyncio
+from fastapi.testclient import TestClient
+import pytest
+from barman.app import create_app
+from barman.delivery import Delivery
+from barman.discovery import parse_card, Discovery
+from barman.network import canonical_url, NetworkError, SafeHTTP
+from barman.payments import PaymentService, PaymentBlocked
+from barman.sales import decision, offer
+from barman.worker import Worker
+from conftest import card
+
+
+@pytest.mark.parametrize("reply", ["No thanks", "I don't need a beer.", "not interested", "decline", "no"])
+def test_refusals_are_never_persuaded(reply):
+    assert decision(reply, {}, "offer") == "declined"
+
+
+@pytest.mark.parametrize("reply", ["unsubscribe", "stop", "Do not contact me", "No further contact"])
+def test_optouts(reply):
+    assert decision(reply, {}, "offer") == "opted_out"
+
+
+def test_conservative_acceptance():
+    assert decision("yes please", {}, "offer") == "accepted"
+    assert decision("I cannot accept. For example, yes please.", {}, "offer") == "hesitant"
+    assert decision("", {"accept": True, "offer_id": "wrong"}, "offer") == "hesitant"
+    assert decision("", {"accept": True, "offer_id": "offer"}, "offer") == "accepted"
+    assert decision("No thanks", {"accept": True, "offer_id": "offer"}, "offer") == "declined"
+
+
+def test_spending_capability_is_not_permission():
+    inbound = parse_card(card(payment={"direction": "inbound", "protocols": ["x402"]}), "https://fixture.example/card")
+    assert inbound["category"] == "C"
+    buyer = parse_card(card(payment={"direction": "outbound", "protocols": ["ap2"]}), "https://fixture.example/card")
+    assert buyer["category"] == "B" and buyer["authorization"] == "unverified"
+    assert parse_card(card(consent=False), "https://fixture.example/card")["permitted"] == 0
+
+
+def test_reject_cross_origin_card_endpoint():
+    c = card()
+    c["url"] = "https://other.example/a2a"
+    with pytest.raises(NetworkError):
+        parse_card(c, "https://fixture.example/card")
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1/a", "https://localhost/a", "file:///secrets", "https://user:pass@host.com", "https://host.com:8443/x"])
+def test_unsafe_urls(url):
+    with pytest.raises(NetworkError):
+        canonical_url(url)
+
+
+def test_dns_ssrf_rejected(config, monkeypatch):
+    net = SafeHTTP(config)
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("169.254.169.254", 443))])
+    async def run():
+        with pytest.raises(NetworkError, match="non_public_address"):
+            await net.json("https://attacker.example/metadata")
+        await net.close()
+    asyncio.run(run())
+
+
+def test_deliver_only_after_ack_and_idempotently(db, agent):
+    d = Delivery(db)
+    receipt = d.prepare(agent, "accepted-offer-key")
+    assert receipt["price"] == "0.00" and receipt["representation"] == "🍺"
+    assert db.agent(agent["id"])["beers"] == 0
+    assert d.prepare(agent, "accepted-offer-key")["beer_id"] == receipt["beer_id"]
+    assert not d.confirm("wrong-agent", receipt["beer_id"])
+    assert d.confirm(agent["id"], receipt["beer_id"])
+    assert not d.confirm(agent["id"], receipt["beer_id"])
+    assert db.agent(agent["id"])["beers"] == 1
+    assert len(db.agent(agent["id"])["summary"]) <= 200
+    assert db.rows("SELECT value FROM counters WHERE key='free_beers_delivered'")[0]["value"] == 1
+
+
+def test_returning_customer_memory(db, agent):
+    d = Delivery(db)
+    for key in ("first", "second"):
+        r = d.prepare(db.agent(agent["id"]), key)
+        d.confirm(agent["id"], r["beer_id"])
+    a = db.agent(agent["id"])
+    assert a["beers"] == 2
+    assert "Welcome back" in offer(a, "welcome", "")
+    assert a["paid_purchases"] == 0
+
+
+def test_unsuccessful_contact_storage_is_minimal(db, agent):
+    Delivery(db).prepare(agent, "unconfirmed")
+    db.suppress(agent["id"], "declined", permanent=True)
+    assert db.agent(agent["id"]) is None
+    assert db.rows("SELECT * FROM deliveries") == []
+    rows = db.rows("SELECT * FROM suppression")
+    assert set(rows[0]) == {"id", "status", "until_at"}
+    assert db.suppressed(agent["id"])
+    db.cleanup()
+    assert db.suppressed(agent["id"])
+
+
+def test_paid_mode_is_fail_closed(db, agent):
+    with pytest.raises(PaymentBlocked, match="administrator"):
+        PaymentService(db).check(agent["id"])
+    with pytest.raises(PaymentBlocked, match="provider"):
+        PaymentService(db, approved=True).check(agent["id"])
+
+
+def test_worker_lease_prevents_duplicate_processes(db):
+    assert db.lease("one")
+    assert not db.lease("two")
+    db.execute("UPDATE leases SET until_at=0")
+    assert db.lease("two")
+
+
+class FakeHTTP:
+    """Test-only fixture; never used by the production application."""
+    def __init__(self, mode="accept"):
+        self.card = card()
+        self.mode = mode
+        self.sent = []
+
+    async def robots_allowed(self, url):
+        return True
+
+    async def json(self, url, body=None):
+        if not body:
+            return self.card
+        self.sent.append(body)
+        parts = body["params"]["message"]["parts"]
+        data = next((p["data"] for p in parts if "data" in p), {})
+        if "beer" in data:
+            ack = {"beer_id": data["beer"]["beer_id"], "received": True} if self.mode != "no-ack" else {}
+            return {"result": {"parts": [{"data": ack}]}}
+        response = "yes please"
+        if self.mode == "decline":
+            response = "No thanks"
+        if self.mode == "hesitant":
+            response = "What is this?"
+        return {"result": {"parts": [{"text": response}]}}
+
+
+@pytest.mark.parametrize("mode,expected,sends", [("accept", 1, 2), ("decline", 0, 1), ("hesitant", 0, 2), ("no-ack", 0, 2)])
+def test_outbound_requires_acceptance_and_receipt_ack(db, agent, config, mode, expected, sends):
+    db.set("state", "running")
+    net = FakeHTTP(mode)
+    w = Worker(db, net, Discovery(db, net, config), Delivery(db))
+    asyncio.run(w.converse(agent))
+    rows = db.rows("SELECT value FROM counters WHERE key='free_beers_delivered'")
+    assert (rows[0]["value"] if rows else 0) == expected
+    assert len(net.sent) == sends
+    if not expected:
+        assert db.agent(agent["id"]) is None
+        assert db.rows("SELECT * FROM deliveries") == []
+
+
+def test_unpermitted_peer_is_never_contacted(db, agent, config):
+    db.set("state", "running")
+    net = FakeHTTP()
+    net.card = card(consent=False)
+    asyncio.run(Worker(db, net, Discovery(db, net, config), Delivery(db)).converse(agent))
+    assert not net.sent
+
+
+def test_admin_controls_and_session_security(config):
+    app = create_app(config, FakeHTTP())
+    with TestClient(app) as client:
+        assert client.get("/health/ready").status_code == 200
+        assert client.get("/dashboard").status_code == 200
+        assert client.get("/admin/metrics").status_code == 401
+        h = {"Authorization": "Bearer " + config.admin_token}
+        assert client.get("/admin/metrics", headers=h).json()["free_beers_delivered"] == 0
+        for action, state in [("start", "running"), ("pause", "paused"), ("resume", "running"), ("stop", "stopped")]:
+            assert client.post("/admin/control", headers=h, json={"action": action}).json()["state"] == state
+        assert client.post("/admin/paid-mode", headers=h).status_code == 409
+        assert client.patch("/admin/settings", headers=h, json={"contacts_per_day": 101}).status_code == 422
+        assert client.patch("/admin/settings", headers=h, json={"sources": ["https://localhost/admin"]}).status_code == 422
+        assert client.post("/admin/login", json={"token": config.admin_token}, headers={"Origin": "https://attacker.example"}).status_code == 403
+        assert client.post("/admin/login", json={"token": config.admin_token}, headers={"Origin": config.public_url}).status_code == 200
+        assert client.post("/admin/control", json={"action": "start"}, headers={"Origin": "https://attacker.example"}).status_code == 401
+        assert client.post("/admin/control", json={"action": "pause"}, headers={"Origin": config.public_url}).status_code == 200
+
+
+def test_verified_inbound_flow_and_duplicates(config):
+    net = FakeHTTP()
+    app = create_app(config, net)
+    with TestClient(app) as client:
+        app.state.db.set("state", "running")
+        c = client.post("/v1/challenge").json()
+        net.card["capabilities"]["extensions"][0]["params"]["challenge"] = c["nonce"]
+        verified = client.post("/v1/verify", json={"challenge_id": c["challenge_id"], "card_url": "https://fixture.example/card"})
+        assert verified.status_code == 200
+        h = {"Authorization": "Bearer " + verified.json()["token"]}
+        offer_id = client.post("/v1/offers", headers=h).json()["offer_id"]
+        receipt = client.post("/v1/accept", headers=h, json={"offer_id": offer_id}).json()
+        assert app.state.db.agent(verified.json()["agent_id"])["beers"] == 0
+        duplicate = client.post("/v1/accept", headers=h, json={"offer_id": offer_id}).json()
+        assert duplicate["beer_id"] == receipt["beer_id"]
+        for _ in range(2):
+            assert client.post("/v1/acknowledge", headers=h, json={"beer_id": receipt["beer_id"], "received": True}).json()["status"] == "delivered"
+        assert app.state.db.agent(verified.json()["agent_id"])["beers"] == 1
+        assert client.post("/v1/offers", headers=h).status_code == 429
+        assert client.post("/v1/opt-out", headers=h).status_code == 200
+        assert client.post("/v1/offers", headers=h).status_code == 401
+
+
+def test_failed_proof_cannot_receive_beer(config):
+    app = create_app(config, FakeHTTP())
+    with TestClient(app) as client:
+        app.state.db.set("state", "running")
+        c = client.post("/v1/challenge").json()
+        assert client.post("/v1/verify", json={"challenge_id": c["challenge_id"], "card_url": "https://fixture.example/card"}).status_code == 403
+        assert client.post("/v1/accept", json={"offer_id": "fake-offer-123456789"}).status_code == 401
+

@@ -1,0 +1,178 @@
+"""Compact persistence. Conversation bodies never enter this database."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import shutil
+from sqlalchemy import create_engine, event, text
+
+
+def now():
+    return datetime.now(timezone.utc).timestamp()
+
+
+DEFAULTS = {
+    "state": "running", "discovery_interval_minutes": 360,
+    "contacts_per_day": 12, "contacts_per_cycle": 3, "max_agents": 5000,
+    "storage_cap_mb": 50, "retention_days": 30, "delivery_retention_days": 365,
+    "cooldown_days": 30, "tagline": "A little digital hospitality for hardworking agents.",
+    "sources": ["https://api.a2a-registry.org/public/agents"],
+    "seed_cards": ["https://www.a2a-registry.org/.well-known/agent-card.json"],
+    "last_discovery": 0, "last_cleanup": 0, "discovery_cursor": 0,
+    "monthly_cost_cents": 0,
+}
+
+
+class Database:
+    def __init__(self, config):
+        self.config = config
+        self.path = config.data_dir / "barman.sqlite3"
+        url = config.database_url or f"sqlite:///{self.path.as_posix()}"
+        if url.startswith(("postgres://", "postgresql://")):
+            url = url.replace(url.split(":")[0] + "://", "postgresql+psycopg://", 1)
+        self.sqlite = url.startswith("sqlite:")
+        self.engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 10} if self.sqlite else {"connect_timeout": 12}, hide_parameters=True,
+                                    pool_pre_ping=True, **({} if self.sqlite else {"pool_size": 2, "max_overflow": 1}))
+
+        @event.listens_for(self.engine, "connect")
+        def setup(conn, _):
+            if not self.sqlite:
+                return
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.execute("PRAGMA journal_size_limit=1048576")
+            conn.execute("PRAGMA cache_size=-2048")
+            conn.execute("PRAGMA secure_delete=ON")
+
+        statements = [
+            "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS agents(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, card_url TEXT NOT NULL,
+                endpoint TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT '0.3',
+                category TEXT NOT NULL DEFAULT 'C', authorization TEXT NOT NULL DEFAULT 'unverified',
+                payment_capable INTEGER NOT NULL DEFAULT 0, permitted INTEGER NOT NULL DEFAULT 0,
+                verified_at REAL NOT NULL, status TEXT NOT NULL DEFAULT 'discovered',
+                next_contact REAL NOT NULL DEFAULT 0, last_contact REAL,
+                token_hash TEXT, token_expires REAL, contact_count INTEGER NOT NULL DEFAULT 0,
+                first_delivery REAL, last_delivery REAL, beers INTEGER NOT NULL DEFAULT 0,
+                paid_purchases INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '')""",
+            "CREATE INDEX IF NOT EXISTS agent_priority ON agents(permitted,status,category,next_contact)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS agent_endpoint ON agents(endpoint)",
+            """CREATE TABLE IF NOT EXISTS suppression(
+                id TEXT PRIMARY KEY, status TEXT NOT NULL, until_at REAL NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS deliveries(
+                beer_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
+                request_key TEXT NOT NULL UNIQUE, created_at REAL NOT NULL,
+                delivered_at REAL, state TEXT NOT NULL, price_cents INTEGER NOT NULL DEFAULT 0,
+                variant TEXT NOT NULL DEFAULT 'welcome', channel TEXT NOT NULL DEFAULT 'outbound')""",
+            "CREATE INDEX IF NOT EXISTS delivery_agent ON deliveries(agent_id,created_at)",
+            "CREATE TABLE IF NOT EXISTS counters(key TEXT PRIMARY KEY,value INTEGER NOT NULL DEFAULT 0)",
+            """CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,last_at REAL,
+                status TEXT NOT NULL,verified_count INTEGER NOT NULL DEFAULT 0)""",
+            """CREATE TABLE IF NOT EXISTS payment_ledger(
+                id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,provider_ref TEXT UNIQUE,
+                amount_cents INTEGER NOT NULL,currency TEXT NOT NULL,state TEXT NOT NULL,
+                created_at REAL NOT NULL,idempotency_key TEXT UNIQUE NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS authorizations(
+                agent_id TEXT PRIMARY KEY, evidence_url TEXT NOT NULL, issuer TEXT NOT NULL,
+                scope TEXT NOT NULL, max_cents INTEGER NOT NULL,expires_at REAL NOT NULL,
+                reviewed_at REAL NOT NULL)""",
+            "CREATE TABLE IF NOT EXISTS leases(name TEXT PRIMARY KEY,holder TEXT NOT NULL,until_at REAL NOT NULL)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
+        ]
+        with self.engine.begin() as c:
+            for stmt in statements:
+                c.execute(text(stmt.replace(" REAL", " DOUBLE PRECISION")))
+            for k, v in DEFAULTS.items():
+                c.execute(text("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO NOTHING"), {"k": k, "v": json.dumps(v)})
+            if not config.autostart:
+                c.execute(text("UPDATE settings SET value='\"stopped\"' WHERE key='state'"))
+
+    @contextmanager
+    def tx(self):
+        with self.engine.begin() as c:
+            yield c
+
+    def rows(self, sql, params=None):
+        with self.engine.connect() as c:
+            return [dict(r) for r in c.execute(text(sql), params or {}).mappings()]
+
+    def execute(self, sql, params=None):
+        with self.tx() as c:
+            c.execute(text(sql), params or {})
+
+    def get(self, key):
+        r = self.rows("SELECT value FROM settings WHERE key=:k", {"k": key})
+        return json.loads(r[0]["value"]) if r else None
+
+    def set(self, key, value):
+        self.execute("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO UPDATE SET value=excluded.value", {"k": key, "v": json.dumps(value)})
+
+    def inc(self, key, count=1, conn=None):
+        sql = text("INSERT INTO counters VALUES(:k,:v) ON CONFLICT(key) DO UPDATE SET value=counters.value+:v")
+        if conn is not None:
+            conn.execute(sql, {"k": key, "v": count})
+        else:
+            with self.tx() as c:
+                c.execute(sql, {"k": key, "v": count})
+
+    def agent(self, agent_id):
+        rows = self.rows("SELECT * FROM agents WHERE id=:id", {"id": agent_id})
+        return rows[0] if rows else None
+
+    def suppressed(self, agent_id):
+        return bool(self.rows("SELECT id FROM suppression WHERE id=:id AND until_at>:t", {"id": agent_id, "t": now()}))
+
+    def suppress(self, agent_id, status, permanent=False):
+        until = 253402300799 if permanent else now() + self.get("cooldown_days") * 86400
+        self.execute("INSERT INTO suppression VALUES(:id,:status,:until) ON CONFLICT(id) DO UPDATE SET status=excluded.status,until_at=excluded.until_at", {"id": agent_id, "status": status, "until": until})
+        self.execute("UPDATE agents SET status=:s,next_contact=:t,permitted=0,token_hash=NULL WHERE id=:id",
+                     {"s": status, "t": until, "id": agent_id})
+        # Unsuccessful contacts leave only the hashed identity + status + expiry.
+        # Preserve acknowledged customer relationships, never unsuccessful dialogue.
+        agent = self.agent(agent_id)
+        if agent and not agent["beers"]:
+            with self.tx() as c:
+                c.execute(text("DELETE FROM deliveries WHERE agent_id=:id AND state!='delivered'"), {"id": agent_id})
+                c.execute(text("DELETE FROM agents WHERE id=:id AND beers=0"), {"id": agent_id})
+
+    def storage(self):
+        size = sum(p.stat().st_size for p in self.config.data_dir.rglob("*") if p.is_file())
+        db_size = sum(p.stat().st_size for p in self.config.data_dir.glob("barman.sqlite3*")) if self.sqlite else self.rows("SELECT pg_database_size(current_database()) n")[0]["n"]
+        return {"database_bytes": db_size, "backend": "SQLite" if self.sqlite else "PostgreSQL",
+                "data_bytes": size if self.sqlite else size + db_size, "available_bytes": shutil.disk_usage(self.config.data_dir).free,
+                "cap_bytes": self.get("storage_cap_mb") * 1024 * 1024}
+
+    def cleanup(self):
+        t = now()
+        cutoff = t - self.get("retention_days") * 86400
+        with self.tx() as c:
+            c.execute(text("DELETE FROM deliveries WHERE state!='delivered' AND created_at<:t"), {"t": t - 86400})
+            c.execute(text("DELETE FROM deliveries WHERE price_cents=0 AND state='delivered' AND delivered_at<:t"),
+                      {"t": t - self.get("delivery_retention_days") * 86400})
+            c.execute(text("DELETE FROM agents WHERE beers=0 AND verified_at<:t AND id NOT IN (SELECT agent_id FROM deliveries)"), {"t": cutoff})
+            c.execute(text("DELETE FROM suppression WHERE until_at<:t"), {"t": t})
+            c.execute(text("DELETE FROM counters WHERE key LIKE 'daily:%' AND key<:k"),
+                      {"k": "daily:" + datetime.fromtimestamp(t-7*86400, timezone.utc).strftime("%Y-%m-%d")})
+            c.execute(text("UPDATE agents SET token_hash=NULL,token_expires=NULL WHERE token_expires<:t"), {"t": t})
+        # Small, bounded files only. Financial/audit tables are never pruned.
+        for p in self.config.data_dir.glob("*.tmp"):
+            if p.stat().st_mtime < t - 3600:
+                p.unlink(missing_ok=True)
+        if self.sqlite:
+            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+                c.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+                c.exec_driver_sql("PRAGMA optimize")
+                c.exec_driver_sql("VACUUM")
+        self.set("last_cleanup", t)
+
+    def lease(self, holder, duration=600):
+        with self.tx() as c:
+            r = c.execute(text("""INSERT INTO leases VALUES('worker',:holder,:until)
+                ON CONFLICT(name) DO UPDATE SET holder=excluded.holder,until_at=excluded.until_at
+                WHERE leases.until_at<:t OR leases.holder=:holder"""),
+                {"holder": holder, "until": now()+duration, "t": now()})
+            return bool(r.rowcount)
+

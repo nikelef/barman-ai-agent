@@ -1,0 +1,40 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const fields = ["contacts_per_day", "contacts_per_cycle", "discovery_interval_minutes", "storage_cap_mb", "retention_days", "cooldown_days", "tagline"];
+let authenticated = false;
+function toast(message) { $("toast").textContent = message; $("toast").style.display = "block"; setTimeout(() => { $("toast").style.display = "none"; }, 5000); }
+async function api(path, method = "GET", data) {
+  const r = await fetch(path, { method, credentials: "same-origin", headers: data ? { "Content-Type": "application/json" } : {}, body: data ? JSON.stringify(data) : undefined });
+  const result = await r.json();
+  if (!r.ok) { if (r.status === 401) { authenticated = false; $("login").classList.remove("hidden"); $("dashboard").classList.add("hidden"); } throw new Error(typeof result.detail === "string" ? result.detail : "Please check the supplied values."); }
+  return result;
+}
+const bytes = n => n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const date = n => n ? new Date(n * 1000).toLocaleString() : "Awaiting first cycle";
+function cell(row, value) { const td = document.createElement("td"); td.textContent = String(value); row.appendChild(td); }
+async function refresh(loadSettings = false) {
+  try {
+    const m = await api("/admin/metrics"); authenticated = true;
+    $("login").classList.add("hidden"); $("dashboard").classList.remove("hidden");
+    const values = { discovered: m.lifetime_agents_discovered, beers: m.free_beers_delivered, returning: m.returning_customers, conversion: `${m.conversion_rate}%`, capable: m.purchasing_capable_agents, authorized: m.authorized_buyers, prospects: m.future_paying_prospects, permitted: m.permitted_contacts, cost: `€${m.monthly_cost_eur}`, contacted: m.agents_contacted, conversations: m.successful_conversations, health: m.worker.alive ? "Worker active" : "Worker offline", "last-discovery": date(m.last_discovery), storage: `${bytes(m.storage.database_bytes)} · ${m.storage.backend}`, available: bytes(m.storage.available_bytes), hosting: m.hosting };
+    for (const [k, v] of Object.entries(values)) $(k).textContent = v;
+    $("worker-status").textContent = m.worker.alive ? m.state.charAt(0).toUpperCase() + m.state.slice(1) : "Offline";
+    $("status-dot").className = m.state === "running" && m.worker.alive ? "running" : "";
+    $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)}`;
+    $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    $("registry-status").replaceChildren();
+    for (const source of m.sources) { const row = document.createElement("div"); row.className = "registry-row"; const name = document.createElement("span"); name.textContent = source.url; const status = document.createElement("b"); status.textContent = `${source.status} · ${date(source.last_at)}`; row.append(name, status); $("registry-status").append(row); }
+    if (!m.sources.length) $("registry-status").textContent = "The worker is preparing its first discovery cycle.";
+    const agents = await api("/admin/agents"); $("agents").replaceChildren();
+    for (const a of agents) { const row = document.createElement("tr"); cell(row, a.name); cell(row, `Category ${a.category}`); cell(row, a.status.replaceAll("_", " ")); cell(row, a.beers); cell(row, a.summary || (a.payment_capable ? "Spend interface declared; product authorization unverified" : "Awaiting a permitted invitation")); $("agents").append(row); }
+    $("empty").classList.toggle("hidden", agents.length > 0);
+    if (loadSettings) { const s = await api("/admin/settings"); for (const f of fields) $(f).value = s[f]; $("sources").value = s.sources.join("\n"); $("seed_cards").value = s.seed_cards.join("\n"); }
+  } catch (e) { if (authenticated) toast(e.message); else $("worker-status").textContent = "Administrator login required"; }
+}
+$("login-form").addEventListener("submit", async e => { e.preventDefault(); try { await api("/admin/login", "POST", { token: $("admin-key").value }); $("admin-key").value = ""; await refresh(true); } catch (error) { toast(error.message); } });
+for (const button of document.querySelectorAll("[data-action]")) button.addEventListener("click", async () => { button.disabled = true; try { const r = await api("/admin/control", "POST", { action: button.dataset.action }); toast(`BARMAN is ${r.state}.`); await refresh(); } catch (e) { toast(e.message); } finally { button.disabled = false; } });
+$("settings-form").addEventListener("submit", async e => { e.preventDefault(); const s = {}; for (const f of fields) s[f] = f === "tagline" ? $(f).value : Number($(f).value); try { await api("/admin/settings", "PATCH", s); toast("House rules saved."); await refresh(); } catch (error) { toast(error.message); } });
+$("sources-form").addEventListener("submit", async e => { e.preventDefault(); const lines = id => $(id).value.split("\n").map(x => x.trim()).filter(Boolean); try { await api("/admin/settings", "PATCH", { sources: lines("sources"), seed_cards: lines("seed_cards") }); toast("Discovery sources saved."); } catch (error) { toast(error.message); } });
+$("discover-now").addEventListener("click", async () => { try { await api("/admin/discover", "POST"); toast("Discovery queued. Verified results will appear automatically."); } catch (e) { toast(e.message); } });
+$("cleanup-now").addEventListener("click", async () => { try { await api("/admin/cleanup", "POST"); toast("Storage optimized."); await refresh(); } catch (e) { toast(e.message); } });
+refresh(true); setInterval(() => { if (authenticated && !document.hidden) refresh(); }, 30000);

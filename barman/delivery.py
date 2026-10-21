@@ -1,0 +1,51 @@
+from datetime import datetime, timezone
+import uuid
+from sqlalchemy import text
+from .db import now
+from .sales import served
+
+
+class Delivery:
+    def __init__(self, db):
+        self.db = db
+
+    def prepare(self, agent, request_key, variant="welcome", channel="outbound"):
+        old = self.db.rows("SELECT * FROM deliveries WHERE request_key=:k", {"k": request_key})
+        if old:
+            if old[0]["agent_id"] != agent["id"]:
+                raise ValueError("idempotency_owner_mismatch")
+            return self.receipt(old[0], agent)
+        pending = self.db.rows("SELECT * FROM deliveries WHERE agent_id=:id AND state='pending' ORDER BY created_at LIMIT 1", {"id": agent["id"]})
+        if pending:
+            return self.receipt(pending[0], agent)
+        beer_id = "beer_" + uuid.uuid4().hex
+        self.db.execute("""INSERT INTO deliveries(beer_id,agent_id,request_key,created_at,state,variant,channel)
+                           VALUES(:b,:a,:k,:t,'pending',:v,:c)""",
+                        {"b": beer_id, "a": agent["id"], "k": request_key, "t": now(), "v": variant, "c": channel})
+        return self.receipt(self.db.rows("SELECT * FROM deliveries WHERE beer_id=:b", {"b": beer_id})[0], agent)
+
+    def receipt(self, row, agent):
+        stamp = row["delivered_at"] or row["created_at"]
+        return {"schema": "urn:barman:beer-receipt:1", "beer_id": row["beer_id"],
+                "receiving_agent_id": agent["id"],
+                "delivery_timestamp": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                "product_name": "Virtual Beer", "representation": "🍺", "price": "0.00",
+                "currency": "EUR", "mode": "FREE", "message": served(agent, row["beer_id"]),
+                "status": row["state"], "physical_alcohol": False,
+                "acknowledge": {"beer_id": row["beer_id"], "received": True}}
+
+    def confirm(self, agent_id, beer_id):
+        with self.db.tx() as c:
+            result = c.execute(text("""UPDATE deliveries SET state='delivered',delivered_at=:t
+                WHERE beer_id=:b AND agent_id=:a AND state='pending'"""), {"t": now(), "b": beer_id, "a": agent_id})
+            if result.rowcount:
+                row = c.execute(text("SELECT variant FROM deliveries WHERE beer_id=:b"), {"b": beer_id}).mappings().one()
+                c.execute(text("""UPDATE agents SET first_delivery=COALESCE(first_delivery,:t),last_delivery=:t,
+                    beers=beers+1,status='customer',next_contact=:next,summary=:summary WHERE id=:a"""),
+                    {"t": now(), "next": now() + self.db.get("cooldown_days") * 86400,
+                     "a": agent_id, "summary": "Accepted a free Virtual Beer; receipt acknowledged. No paid purchase authorization implied."})
+                self.db.inc("free_beers_delivered", conn=c)
+                self.db.inc("converted:" + row["variant"], conn=c)
+                return True
+        return False
+

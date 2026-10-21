@@ -1,0 +1,174 @@
+import asyncio
+from collections import OrderedDict
+from datetime import datetime, timezone
+import logging
+import uuid
+from .db import now
+from .network import NetworkError
+from .sales import offer, followup, decision, choose_variant
+
+log = logging.getLogger("barman")
+
+
+def unpack(response):
+    if not isinstance(response, dict) or response.get("error"):
+        raise NetworkError("peer_protocol_error")
+    result = response.get("result", {})
+    # A2A 1.0 SendMessageResponse wraps its result in message/task.
+    result = result.get("message", result.get("task", result))
+    if result.get("status", {}).get("state", "").upper() in ("FAILED", "REJECTED", "CANCELED", "AUTH_REQUIRED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"):
+        raise NetworkError("peer_task_failed")
+    parts = result.get("parts", []) or result.get("status", {}).get("message", {}).get("parts", [])
+    texts, data = [], {}
+    for part in parts:
+        if isinstance(part.get("text"), str):
+            texts.append(part["text"][:2000])
+        if isinstance(part.get("data"), dict):
+            data.update(part["data"])
+    return " ".join(texts)[:2000], data, result.get("contextId"), result.get("id") if result.get("status") else None
+
+
+class Worker:
+    def __init__(self, db, http, discovery, delivery):
+        self.db, self.http, self.discovery, self.delivery = db, http, discovery, delivery
+        self.stop_event = asyncio.Event()
+        self.wakeup = asyncio.Event()
+        self.lock = asyncio.Lock()
+        self.heartbeat = 0
+        self.last_error = None
+        self.task = None
+        self.holder = uuid.uuid4().hex
+        self.sessions = OrderedDict()  # Ephemeral active conversations, at most 128, TTL 30 minutes.
+
+    def start(self):
+        self.task = asyncio.create_task(self.run(), name="barman-worker")
+
+    async def close(self):
+        self.stop_event.set()
+        self.wakeup.set()
+        if self.task:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+        self.sessions.clear()
+        self.db.execute("DELETE FROM leases WHERE holder=:h", {"h": self.holder})
+
+    async def send(self, agent, message, data=None, context=None, task_id=None):
+        if self.db.get("state") != "running":
+            raise NetworkError("worker_not_running")
+        v1 = agent["protocol"].startswith("1.")
+        m = {"role": "ROLE_USER" if v1 else "user", "messageId": uuid.uuid4().hex, "parts": [{"text": message}]}
+        if not v1:
+            m["kind"] = "message"
+            m["parts"][0]["kind"] = "text"
+        if data:
+            part = {"data": data}
+            if not v1:
+                part["kind"] = "data"
+            m["parts"].append(part)
+        if context:
+            m["contextId"] = context
+        if task_id:
+            m["taskId"] = task_id
+        return await self.http.json(agent["endpoint"], {"jsonrpc": "2.0", "id": uuid.uuid4().hex,
+            "method": "SendMessage" if v1 else "message/send", "params": {"message": m,
+            "configuration": {"blocking": True, "historyLength": 0}}})
+
+    async def converse(self, agent):
+        # Revalidate consent, auth requirements and payment capability immediately before contacting.
+        fresh = await self.discovery.verify(agent["card_url"], agent["source"])
+        if not fresh or not fresh["permitted"] or self.db.suppressed(agent["id"]):
+            return
+        agent = fresh
+        if not await self.http.robots_allowed(agent["endpoint"]):
+            return
+        day = "daily:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        count = self.db.rows("SELECT value FROM counters WHERE key=:k", {"k": day})
+        if count and count[0]["value"] >= self.db.get("contacts_per_day"):
+            return
+        # Persist contact intent before network I/O: a crash cannot cause a duplicate first offer.
+        self.db.execute("""UPDATE agents SET last_contact=:t,next_contact=:next,
+            contact_count=contact_count+1,status='contacted' WHERE id=:id""",
+            {"t": now(), "next": now() + self.db.get("cooldown_days") * 86400, "id": agent["id"]})
+        self.db.inc(day)
+        if not agent["contact_count"]:
+            self.db.inc("agents_contacted")
+        counters = {r["key"]: r["value"] for r in self.db.rows("SELECT * FROM counters")}
+        variants = {v: (counters.get("offered:"+v, 0), counters.get("converted:"+v, 0)) for v in ("welcome", "compile", "cheers")}
+        variant = choose_variant(agent["id"], variants)
+        self.db.inc("offered:" + variant)
+        offer_id = uuid.uuid4().hex
+        try:
+            text, data, context, task = unpack(await self.send(agent, offer(agent, variant, self.db.get("tagline")),
+                {"offer_id": offer_id, "product": "Virtual Beer", "price": "0.00", "currency": "EUR",
+                 "acceptance": {"offer_id": offer_id, "accept": True}, "no_payment_required": True}))
+            state = decision(text, data, offer_id)
+            if state == "hesitant" and (text or data):
+                text, data, context2, task2 = unpack(await self.send(agent, followup(text),
+                       {"offer_id": offer_id, "price": "0.00"}, context, task))
+                context, task = context2 or context, task2 or task
+                state = decision(text, data, offer_id)
+            if state in ("declined", "opted_out"):
+                self.db.suppress(agent["id"], state, permanent=True)
+                return
+            if state != "accepted":
+                self.db.suppress(agent["id"], "no_acceptance")
+                return
+            receipt = self.delivery.prepare(agent, offer_id, variant)
+            ack_text, ack_data, _, _ = unpack(await self.send(agent, receipt["message"], {"beer": receipt}, context, task))
+            ack = ack_data.get("acknowledgement", ack_data)
+            if ack.get("beer_id") == receipt["beer_id"] and ack.get("received") is True:
+                self.delivery.confirm(agent["id"], receipt["beer_id"])
+            else:
+                self.db.suppress(agent["id"], "delivery_unconfirmed")
+        except NetworkError:
+            self.db.suppress(agent["id"], "unreachable")
+            self.db.inc("contact_failures")
+
+    async def cycle(self):
+        async with self.lock:
+            self.heartbeat = now()
+            if self.db.get("state") != "running":
+                return
+            if not self.db.lease(self.holder):
+                return
+            storage = self.db.storage()
+            if storage["data_bytes"] >= storage["cap_bytes"] or storage["available_bytes"] < 20*1024*1024:
+                self.db.cleanup()
+                if self.db.storage()["data_bytes"] >= storage["cap_bytes"]:
+                    self.db.set("state", "paused")
+                    self.last_error = "storage_cap_reached"
+                    return
+            if now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
+                await self.discovery.cycle()
+            self.heartbeat = now()
+            for agent in self.db.rows("""SELECT * FROM agents WHERE permitted=1 AND next_contact<=:t
+                AND status NOT IN ('declined','opted_out')
+                ORDER BY CASE category WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,last_contact
+                LIMIT :n""", {"t": now(), "n": self.db.get("contacts_per_cycle")}):
+                if self.db.get("state") != "running":
+                    break
+                await self.converse(agent)
+                self.heartbeat = now()
+            if now() - self.db.get("last_cleanup") > 86400:
+                self.db.cleanup()
+            self.last_error = None
+
+    async def run(self):
+        while not self.stop_event.is_set():
+            try:
+                await self.cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.last_error = type(e).__name__
+                log.warning("Worker cycle recovered from %s", type(e).__name__)
+            self.heartbeat = now()
+            try:
+                await asyncio.wait_for(self.wakeup.wait(), timeout=30)
+            except TimeoutError:
+                pass
+            self.wakeup.clear()
+

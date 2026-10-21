@@ -1,0 +1,28 @@
+[Unit]
+Description=BARMAN autonomous free virtual-beer agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=barman
+WorkingDirectory=/opt/barman
+EnvironmentFile=-/etc/barman.env
+Environment=BARMAN_HOST=127.0.0.1
+Environment=BARMAN_DATA_DIR=/var/lib/barman
+ExecStart=/opt/barman/.venv/bin/python -m barman
+Restart=on-failure
+RestartSec=15
+StateDirectory=barman
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/barman
+MemoryMax=256M
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+

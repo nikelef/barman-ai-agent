@@ -1,0 +1,109 @@
+"""Bounded HTTPS with DNS pinning, private-network blocking and no payment support."""
+import asyncio
+from collections import OrderedDict
+import ipaddress
+import json
+import socket
+from urllib.parse import urlsplit, urlunsplit
+from urllib.robotparser import RobotFileParser
+import httpx
+
+
+class NetworkError(Exception):
+    pass
+
+
+def canonical_url(url):
+    if not isinstance(url, str) or len(url) > 1500:
+        raise NetworkError("invalid_url")
+    p = urlsplit(url)
+    try:
+        port = p.port
+    except ValueError:
+        raise NetworkError("invalid_port") from None
+    if p.scheme != "https" or not p.hostname or p.username or p.password or port not in (None, 443):
+        raise NetworkError("public_https_required")
+    host = p.hostname.encode("idna").decode("ascii").lower().rstrip(".")
+    if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        raise NetworkError("private_host")
+    return urlunsplit(("https", host, p.path or "/", p.query, ""))
+
+
+class SafeHTTP:
+    def __init__(self, config):
+        self.config = config
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(config.network_timeout),
+                                       follow_redirects=False, trust_env=False,
+                                       limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                                       headers={"User-Agent": "BARMAN/1.0 (AI agent; free virtual hospitality)",
+                                                "Accept": "application/json"})
+        self.robots_cache = OrderedDict()
+        self.requests = 0
+
+    async def close(self):
+        await self.client.aclose()
+
+    async def request(self, method, url, body=None, redirects=2):
+        current = canonical_url(url)
+        for _ in range(redirects + 1):
+            p = urlsplit(current)
+            try:
+                addrs = await asyncio.wait_for(asyncio.to_thread(socket.getaddrinfo, p.hostname, 443,
+                                                type=socket.SOCK_STREAM), timeout=self.config.network_timeout)
+                addresses = [a[4][0] for a in addrs]
+                if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
+                    raise NetworkError("non_public_address")
+                ip = addresses[0]
+                host_ip = f"[{ip}]" if ":" in ip else ip
+                pinned = urlunsplit(("https", host_ip, p.path, p.query, ""))
+                self.requests += 1
+                async with self.client.stream(method, pinned, json=body if body is not None else None,
+                                              headers={"Host": p.hostname},
+                                              extensions={"sni_hostname": p.hostname}) as r:
+                    if r.status_code in (301, 302, 303, 307, 308):
+                        if method != "GET":
+                            raise NetworkError("post_redirect_refused")
+                        from urllib.parse import urljoin
+                        current = canonical_url(urljoin(current, r.headers.get("location", "")))
+                        continue
+                    if r.status_code >= 400:
+                        raise NetworkError(f"http_{r.status_code}")
+                    data = bytearray()
+                    async for chunk in r.aiter_bytes():
+                        data.extend(chunk)
+                        if len(data) > self.config.response_limit:
+                            raise NetworkError("response_too_large")
+                    return bytes(data)
+            except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+                # Never log a response body, query string or exception containing credentials.
+                raise NetworkError(type(exc).__name__) from None
+        raise NetworkError("redirect_limit")
+
+    async def json(self, url, body=None):
+        data = await self.request("POST" if body is not None else "GET", url, body)
+        try:
+            return json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            raise NetworkError("invalid_json") from None
+
+    async def robots_allowed(self, url):
+        import time
+        p = urlsplit(canonical_url(url))
+        origin = f"https://{p.hostname}"
+        cached = self.robots_cache.get(origin)
+        if not cached or cached[0] < time.time() - 21600:
+            parser = RobotFileParser()
+            try:
+                data = await self.request("GET", origin + "/robots.txt")
+                parser.parse(data.decode("utf-8", "replace").splitlines())
+            except NetworkError as e:
+                if str(e) == "http_404":
+                    parser.parse([])
+                else:
+                    return False
+            self.robots_cache[origin] = (time.time(), parser)
+            if len(self.robots_cache) > 128:
+                self.robots_cache.popitem(last=False)
+            cached = self.robots_cache[origin]
+        return cached[1].can_fetch("BARMAN", url)
+

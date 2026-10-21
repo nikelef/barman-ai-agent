@@ -1,0 +1,33 @@
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+
+
+@dataclass
+class Config:
+    data_dir: Path = field(default_factory=lambda: Path(os.getenv("BARMAN_DATA_DIR", "data")))
+    public_url: str = field(default_factory=lambda: os.getenv("BARMAN_PUBLIC_URL", "http://127.0.0.1:8787").rstrip("/"))
+    admin_token: str = field(default_factory=lambda: os.getenv("BARMAN_ADMIN_TOKEN", ""))
+    autostart: bool = field(default_factory=lambda: os.getenv("BARMAN_AUTOSTART", "true").lower() == "true")
+    network_timeout: float = 12.0
+    response_limit: int = 1_048_576
+    monthly_budget_cents: int = 0
+    # No provider credentials are needed or read in free mode.
+    paid_approved: bool = False
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""))
+
+    def prepare(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        keyfile = self.data_dir / "admin.key"
+        if not self.admin_token:
+            if keyfile.exists():
+                self.admin_token = keyfile.read_text().strip()
+            else:
+                import secrets
+                self.admin_token = secrets.token_urlsafe(32)
+                fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(self.admin_token)
+        if len(self.admin_token) < 24:
+            raise ValueError("BARMAN_ADMIN_TOKEN must have at least 24 characters")
+

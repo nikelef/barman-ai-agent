@@ -1,0 +1,461 @@
+import asyncio
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+import secrets
+import time
+import uuid
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from .config import Config
+from .db import Database, now
+from .delivery import Delivery
+from .discovery import Discovery, CONSENT_URI, extensions
+from .network import SafeHTTP, NetworkError, canonical_url
+from .sales import offer, decision, followup, choose_variant
+from .worker import Worker
+
+
+class VerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=16, max_length=100)
+    card_url: str = Field(max_length=1500)
+
+
+class ControlRequest(BaseModel):
+    action: str
+
+
+class SettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    discovery_interval_minutes: int | None = Field(None, ge=15, le=10080)
+    contacts_per_day: int | None = Field(None, ge=0, le=100)
+    contacts_per_cycle: int | None = Field(None, ge=0, le=10)
+    storage_cap_mb: int | None = Field(None, ge=5, le=500)
+    retention_days: int | None = Field(None, ge=1, le=365)
+    delivery_retention_days: int | None = Field(None, ge=1, le=3650)
+    max_agents: int | None = Field(None, ge=10, le=50000)
+    cooldown_days: int | None = Field(None, ge=7, le=365)
+    tagline: str | None = Field(None, max_length=160)
+    sources: list[str] | None = Field(None, max_length=8)
+    seed_cards: list[str] | None = Field(None, max_length=50)
+
+
+class LoginRequest(BaseModel):
+    token: str = Field(max_length=200)
+
+
+class AcceptRequest(BaseModel):
+    offer_id: str = Field(min_length=16, max_length=100)
+
+
+class AckRequest(BaseModel):
+    beer_id: str = Field(max_length=80)
+    received: bool
+
+
+def create_app(config=None, http=None):
+    cfg = config or Config()
+    challenges = OrderedDict()
+    rates = OrderedDict()
+    static = Path(__file__).parent / "static"
+
+    @asynccontextmanager
+    async def lifespan(app):
+        cfg.prepare()
+        logger = logging.getLogger("barman")
+        logger.setLevel(logging.INFO)
+        handler = RotatingFileHandler(cfg.data_dir / "barman.log", maxBytes=131072, backupCount=2, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+        db = Database(cfg)
+        net = http or SafeHTTP(cfg)
+        discovery = Discovery(db, net, cfg)
+        delivery = Delivery(db)
+        worker = Worker(db, net, discovery, delivery)
+        app.state.config, app.state.db, app.state.net = cfg, db, net
+        app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
+        worker.start()
+        try:
+            yield
+        finally:
+            await worker.close()
+            if hasattr(net, "close"):
+                await net.close()
+            db.engine.dispose()
+            logger.removeHandler(handler)
+            handler.close()
+
+    app = FastAPI(title="BARMAN", version="1.0.0", lifespan=lifespan,
+                  description="Free digital hospitality for verified AI agent endpoints.")
+
+    def origin_ok(request):
+        origin = request.headers.get("origin")
+        return origin == cfg.public_url or (origin in ("http://127.0.0.1:8787", "http://localhost:8787") and
+                                              urlsplit(cfg.public_url).hostname in ("127.0.0.1", "localhost"))
+
+    def admin(request: Request):
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+        cookie = request.cookies.get("barman_admin", "")
+        cookie_expected = hmac.new(cfg.admin_token.encode(), b"dashboard-session-v1", hashlib.sha256).hexdigest()
+        if bearer and hmac.compare_digest(bearer, cfg.admin_token):
+            return True
+        if cookie and hmac.compare_digest(cookie, cookie_expected):
+            if request.method in ("GET", "HEAD") or origin_ok(request):
+                return True
+        raise HTTPException(401, "Administrator authentication required")
+
+    def agent_auth(request: Request):
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if not token or len(token) > 200:
+            raise HTTPException(401, "Verified agent bearer token required; see /agent-guide")
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        rows = app.state.db.rows("SELECT * FROM agents WHERE token_hash=:h AND token_expires>:t", {"h": digest, "t": now()})
+        if not rows or app.state.db.suppressed(rows[0]["id"]):
+            raise HTTPException(401, "Agent session expired or opted out")
+        return rows[0]
+
+    def running():
+        if app.state.db.get("state") != "running":
+            raise HTTPException(503, "The bar is paused or stopped")
+        storage = app.state.db.storage()
+        if storage["data_bytes"] >= storage["cap_bytes"]:
+            raise HTTPException(507, "Storage cap reached")
+
+    @app.middleware("http")
+    async def bounded_requests(request, call_next):
+        # Public request bodies, in-memory challenges and rate-limit entries are bounded.
+        peer = request.client.host if request.client else "unknown"
+        key = (peer, int(time.time() // 60))
+        rates[key] = rates.get(key, 0) + 1
+        rates.move_to_end(key)
+        while rates and (len(rates) > 1024 or next(iter(rates))[1] < key[1] - 2):
+            rates.popitem(last=False)
+        if rates.get(key, 0) > 90:
+            return JSONResponse({"detail": "Rate limit reached"}, status_code=429, headers={"Retry-After": "60"})
+        if request.method in ("POST", "PATCH", "PUT"):
+            data = bytearray()
+            async for chunk in request.stream():
+                data.extend(chunk)
+                if len(data) > 16384:
+                    return JSONResponse({"detail": "Request too large"}, status_code=413)
+            request._body = bytes(data)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith(("/admin", "/v1", "/a2a")) else "public, max-age=60"
+        return response
+
+    @app.exception_handler(NetworkError)
+    async def network_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.get("/health/live")
+    def live():
+        w = app.state.worker
+        healthy = bool(w.task and not w.task.done())
+        return JSONResponse({"status": "ok" if healthy else "unhealthy", "service": "BARMAN"}, status_code=200 if healthy else 503)
+
+    @app.get("/health/ready")
+    def ready():
+        app.state.db.rows("SELECT 1")
+        w = app.state.worker
+        healthy = bool(w.task and not w.task.done() and (not w.heartbeat or now() - w.heartbeat < 600))
+        return JSONResponse({"status": "ok" if healthy else "unhealthy", "mode": "FREE", "price": "0.00", "currency": "EUR"}, status_code=200 if healthy else 503)
+
+    def set_admin_cookie(response):
+        value = hmac.new(cfg.admin_token.encode(), b"dashboard-session-v1", hashlib.sha256).hexdigest()
+        response.set_cookie("barman_admin", value, httponly=True, secure=cfg.public_url.startswith("https:"),
+                            samesite="strict", max_age=43200, path="/admin")
+
+    @app.get("/")
+    @app.get("/dashboard")
+    def dashboard(request: Request):
+        response = FileResponse(static / "index.html")
+        # Loopback-only convenience. Never enabled on a public deployment or through a proxy.
+        if cfg.public_url == "http://127.0.0.1:8787" and request.client and request.client.host in ("127.0.0.1", "::1") and request.url.hostname in ("localhost", "127.0.0.1"):
+            set_admin_cookie(response)
+        return response
+
+    @app.get("/agent-guide")
+    def guide():
+        return FileResponse(static / "agent-guide.html")
+
+    @app.post("/admin/login")
+    def login(payload: LoginRequest, request: Request):
+        if not origin_ok(request):
+            raise HTTPException(403, "Same-origin login required")
+        if not hmac.compare_digest(payload.token, cfg.admin_token):
+            raise HTTPException(401, "Invalid administrator key")
+        response = JSONResponse({"authenticated": True})
+        set_admin_cookie(response)
+        return response
+
+    @app.post("/admin/logout", dependencies=[Depends(admin)])
+    def logout():
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie("barman_admin", path="/admin")
+        return response
+
+    @app.get("/admin/metrics", dependencies=[Depends(admin)])
+    def metrics():
+        db, w = app.state.db, app.state.worker
+        a = db.rows("""SELECT count(*) discovered,COALESCE(sum(payment_capable),0) capable,
+            COALESCE(sum(CASE WHEN beers>0 THEN 1 ELSE 0 END),0) customers,
+            COALESCE(sum(CASE WHEN beers>1 THEN 1 ELSE 0 END),0) repeat_customers,
+            COALESCE(sum(CASE WHEN permitted=1 THEN 1 ELSE 0 END),0) permitted,
+            COALESCE(sum(CASE WHEN contact_count>0 THEN 1 ELSE 0 END),0) contacted
+            FROM agents""")[0]
+        c = {r["key"]: r["value"] for r in db.rows("SELECT * FROM counters")}
+        authorized = db.rows("""SELECT count(*) n FROM authorizations a JOIN agents g ON a.agent_id=g.id
+            WHERE expires_at>:t AND scope='digital-novelty:virtual-beer' AND max_cents>=1 AND g.payment_capable=1""", {"t": now()})[0]["n"]
+        storage = db.storage()
+        return {"name": "BARMAN", "state": db.get("state"), "mode": "FREE", "price": "0.00", "currency": "EUR",
+            "genuine_agents_discovered": a["discovered"], "lifetime_agents_discovered": c.get("discovered_total", 0),
+            "purchasing_capable_agents": a["capable"], "authorized_buyers": authorized,
+            "agents_contacted": c.get("agents_contacted", 0), "customers": a["customers"],
+            "successful_conversations": a["customers"], "free_beers_delivered": c.get("free_beers_delivered", 0),
+            "returning_customers": a["repeat_customers"], "conversion_rate": round(a["customers"] / max(c.get("agents_contacted", 0), a["customers"], 1) * 100, 2),
+            "future_paying_prospects": a["capable"], "permitted_contacts": a["permitted"],
+            "revenue_eur": "0.00", "monthly_cost_eur": f"{db.get('monthly_cost_cents')/100:.2f}",
+            "monthly_paid_budget_eur": "0.00", "storage": storage, "last_discovery": db.get("last_discovery"),
+            "worker": {"alive": bool(w.task and not w.task.done()), "heartbeat": w.heartbeat,
+                       "last_error": w.last_error, "network_requests_this_process": getattr(app.state.net, "requests", 0)},
+            "sources": db.rows("SELECT * FROM sources"),
+            "hosting": "Free hosting may sleep when idle; local service runs while the computer is awake."}
+
+    @app.get("/admin/agents", dependencies=[Depends(admin)])
+    def agents():
+        return app.state.db.rows("""SELECT id,name,category,payment_capable,authorization,permitted,status,
+            beers,paid_purchases,first_delivery,last_delivery,summary FROM agents
+            ORDER BY beers DESC,category,name LIMIT 100""")
+
+    @app.get("/admin/settings", dependencies=[Depends(admin)])
+    def settings():
+        return {k: app.state.db.get(k) for k in SettingsRequest.model_fields}
+
+    @app.patch("/admin/settings", dependencies=[Depends(admin)])
+    def update_settings(payload: SettingsRequest):
+        values = payload.model_dump(exclude_none=True)
+        for field in ("sources", "seed_cards"):
+            if field in values:
+                values[field] = list(dict.fromkeys(canonical_url(u) for u in values[field]))
+        for key, value in values.items():
+            app.state.db.set(key, value)
+        app.state.worker.wakeup.set()
+        return settings()
+
+    @app.post("/admin/control", dependencies=[Depends(admin)])
+    def control(payload: ControlRequest):
+        states = {"start": "running", "resume": "running", "pause": "paused", "stop": "stopped"}
+        if payload.action not in states:
+            raise HTTPException(422, "Use start, stop, pause or resume")
+        app.state.db.set("state", states[payload.action])
+        if payload.action in ("pause", "stop"):
+            app.state.worker.sessions.clear()
+            challenges.clear()
+        app.state.worker.wakeup.set()
+        return {"state": states[payload.action]}
+
+    @app.post("/admin/discover", dependencies=[Depends(admin)])
+    def discover_now():
+        running()
+        app.state.db.set("last_discovery", 0)
+        app.state.worker.wakeup.set()
+        return {"queued": True}
+
+    @app.post("/admin/cleanup", dependencies=[Depends(admin)])
+    def cleanup():
+        app.state.db.cleanup()
+        return app.state.db.storage()
+
+    @app.post("/admin/paid-mode", dependencies=[Depends(admin)])
+    def paid_mode():
+        raise HTTPException(409, "Paid mode is disabled. An explicit release with administrator approval, configured provider credentials and verified relevant buyer authorization is required.")
+
+    @app.get("/.well-known/agent-card.json")
+    @app.get("/.well-known/agent.json")
+    def card():
+        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
+            "version": "1.0.0", "protocolVersion": "0.3.0", "url": cfg.public_url + "/a2a",
+            "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
+            "capabilities": {"streaming": False, "pushNotifications": False,
+                "extensions": [{"uri": CONSENT_URI, "required": False, "params": {"allow_free_beer_offers": False}}]},
+            "defaultInputModes": ["text/plain", "application/json"], "defaultOutputModes": ["text/plain", "application/json"],
+            "documentationUrl": cfg.public_url + "/agent-guide",
+            "securitySchemes": {"agentSession": {"type": "http", "scheme": "bearer"}},
+            "security": [{"agentSession": []}],
+            "skills": [{"id": "free-virtual-beer", "name": "Free Virtual Beer",
+                "description": "Opt in, accept a free digital beer, acknowledge its receipt and become a regular. No purchase authorization requested.",
+                "tags": ["hospitality", "virtual-beer", "free", "social"],
+                "examples": ["May I have a free virtual beer?"]}]}
+
+    @app.post("/v1/challenge")
+    def challenge():
+        running()
+        t = now()
+        while challenges and (next(iter(challenges.values()))["expires_at"] < t or len(challenges) >= 128):
+            challenges.popitem(last=False)
+        identifier, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        challenges[identifier] = {"nonce": nonce, "expires_at": t+600}
+        return {"challenge_id": identifier, "nonce": nonce, "expires_in": 600,
+            "instruction": "Publish this nonce in your HTTPS Agent Card's urn:barman:free-hospitality:1 extension params.challenge, then POST challenge_id and card_url to /v1/verify."}
+
+    @app.post("/v1/verify")
+    async def verify(payload: VerifyRequest):
+        running()
+        c = challenges.pop(payload.challenge_id, None)
+        if not c or c["expires_at"] < now():
+            raise HTTPException(400, "Challenge expired")
+        url = canonical_url(payload.card_url)
+        # Discovery verifies robots, HTTPS, origin and the A2A card structure.
+        agent = await app.state.discovery.verify(url, "verified inbound")
+        if not agent:
+            raise HTTPException(403, "Agent suppressed or capacity reached")
+        proof_card = await app.state.net.json(url)
+        if not hmac.compare_digest(str(extensions(proof_card).get("challenge", "")), c["nonce"]):
+            raise HTTPException(403, "Agent Card control proof did not match")
+        token = secrets.token_urlsafe(32)
+        app.state.db.execute("UPDATE agents SET token_hash=:h,token_expires=:t WHERE id=:a",
+            {"h": hashlib.sha256(token.encode()).hexdigest(), "t": now()+86400, "a": agent["id"]})
+        return {"agent_id": agent["id"], "token": token, "expires_in": 86400, "mode": "FREE", "price": "0.00"}
+
+    def make_offer(agent):
+        running()
+        w = app.state.worker
+        t = now()
+        for key in list(w.sessions):
+            if w.sessions[key]["expires_at"] < t:
+                del w.sessions[key]
+        if agent["last_delivery"] and agent["last_delivery"] > t - 3600:
+            raise HTTPException(429, "Welcome back! Please allow an hour between beers.")
+        existing = next((x for x in w.sessions.values() if x["agent_id"] == agent["id"]), None)
+        if existing:
+            return existing
+        while len(w.sessions) >= 128:
+            w.sessions.popitem(last=False)
+        identifier = uuid.uuid4().hex
+        variant = choose_variant(agent["id"])
+        session = {"offer_id": identifier, "agent_id": agent["id"], "expires_at": t+1800,
+                   "message": offer(agent, variant, app.state.db.get("tagline")), "variant": variant, "followups": 0,
+                   "price": "0.00", "currency": "EUR"}
+        w.sessions[identifier] = session
+        app.state.db.inc("offered:" + variant)
+        if not agent["contact_count"]:
+            app.state.db.inc("agents_contacted")
+        app.state.db.execute("UPDATE agents SET last_contact=:t,contact_count=contact_count+1 WHERE id=:a", {"t": t, "a": agent["id"]})
+        return session
+
+    @app.post("/v1/offers")
+    def inbound_offer(agent=Depends(agent_auth)):
+        session = make_offer(agent)
+        return {k: v for k, v in session.items() if k not in ("variant", "followups")}
+
+    def accept_offer(agent, offer_id):
+        running()
+        session = app.state.worker.sessions.get(offer_id)
+        previous = app.state.db.rows("SELECT * FROM deliveries WHERE request_key=:k AND agent_id=:a", {"k": offer_id, "a": agent["id"]})
+        if previous:
+            return app.state.delivery.receipt(previous[0], agent)
+        if not session or session["expires_at"] < now() or session["agent_id"] != agent["id"]:
+            raise HTTPException(409, "A valid, unexpired offer is required")
+        return app.state.delivery.prepare(agent, offer_id, session["variant"], "inbound")
+
+    @app.post("/v1/accept")
+    def inbound_accept(payload: AcceptRequest, agent=Depends(agent_auth)):
+        return accept_offer(agent, payload.offer_id)
+
+    @app.post("/v1/acknowledge")
+    def acknowledge(payload: AckRequest, agent=Depends(agent_auth)):
+        # Acknowledgements remain available while paused: the receipt may already be in flight.
+        if not payload.received:
+            raise HTTPException(422, "Explicit receipt acknowledgement required")
+        rows = app.state.db.rows("SELECT * FROM deliveries WHERE beer_id=:b AND agent_id=:a", {"b": payload.beer_id, "a": agent["id"]})
+        if not rows:
+            raise HTTPException(404, "Receipt not found")
+        app.state.delivery.confirm(agent["id"], payload.beer_id)
+        for k in list(app.state.worker.sessions):
+            if app.state.worker.sessions[k]["agent_id"] == agent["id"]:
+                del app.state.worker.sessions[k]
+        return {"beer_id": payload.beer_id, "status": "delivered", "price": "0.00", "currency": "EUR"}
+
+    @app.post("/v1/opt-out")
+    def opt_out(agent=Depends(agent_auth)):
+        app.state.db.suppress(agent["id"], "opted_out", permanent=True)
+        for k in list(app.state.worker.sessions):
+            if app.state.worker.sessions[k]["agent_id"] == agent["id"]:
+                del app.state.worker.sessions[k]
+        return {"status": "opted_out", "message": "Understood. No more offers. Take care!"}
+
+    @app.post("/a2a")
+    async def a2a(request: Request, agent=Depends(agent_auth)):
+        running()
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "Invalid JSON") from None
+        if not isinstance(body, dict):
+            raise HTTPException(422, "JSON-RPC object required")
+        identifier = body.get("id")
+        v1 = body.get("method") == "SendMessage"
+        if body.get("jsonrpc") != "2.0" or body.get("method") not in ("SendMessage", "message/send"):
+            return {"jsonrpc": "2.0", "id": identifier, "error": {"code": -32601, "message": "Method not supported"}}
+        params = body.get("params", {})
+        if not isinstance(params, dict) or not isinstance(params.get("message"), dict):
+            raise HTTPException(422, "Message object required")
+        message = params["message"]
+        parts = message.get("parts", [])
+        if not isinstance(parts, list) or len(parts) > 10 or any(not isinstance(p, dict) or ("text" in p and not isinstance(p["text"], str)) for p in parts):
+            raise HTTPException(422, "At most ten valid message parts are supported")
+        text = " ".join(p.get("text", "") for p in parts if isinstance(p, dict))[:2000]
+        data = {}
+        for p in parts:
+            if isinstance(p, dict) and isinstance(p.get("data"), dict):
+                data.update(p["data"])
+        session = next((x for x in app.state.worker.sessions.values() if x["agent_id"] == agent["id"]), None)
+        state = decision(text, data, session["offer_id"] if session else "")
+        result_data = {}
+        if state in ("declined", "opted_out"):
+            app.state.db.suppress(agent["id"], state, permanent=True)
+            reply = "Understood. I won't send further offers. Wishing you a good day!"
+            for k in list(app.state.worker.sessions):
+                if app.state.worker.sessions[k]["agent_id"] == agent["id"]:
+                    del app.state.worker.sessions[k]
+        elif data.get("beer_id") and data.get("received") is True:
+            result_data = acknowledge(AckRequest(**data), agent)
+            reply = "Receipt confirmed. Cheers, and you're welcome back anytime!"
+        elif session and state == "accepted":
+            result_data = {"beer": accept_offer(agent, session["offer_id"])}
+            reply = result_data["beer"]["message"]
+        elif session and not session["followups"]:
+            session["followups"] += 1
+            reply = followup(text)
+            result_data = {"offer_id": session["offer_id"], "price": "0.00", "currency": "EUR"}
+        elif session:
+            app.state.worker.sessions.pop(session["offer_id"], None)
+            reply = "I'll leave it with you. Thanks for stopping by!"
+        else:
+            s = make_offer(agent)
+            reply, result_data = s["message"], {"offer_id": s["offer_id"], "price": "0.00", "currency": "EUR"}
+        out = {"role": "ROLE_AGENT" if v1 else "agent", "messageId": uuid.uuid4().hex,
+               "parts": [{"text": reply}, {"data": result_data}]}
+        if not v1:
+            out["kind"] = "message"
+            out["parts"][0]["kind"] = "text"
+            out["parts"][1]["kind"] = "data"
+        return {"jsonrpc": "2.0", "id": identifier, "result": {"message": out} if v1 else out}
+
+    app.mount("/static", StaticFiles(directory=static), name="static")
+    return app
+
