@@ -50,7 +50,7 @@ class Database:
             """CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, card_url TEXT NOT NULL,
                 endpoint TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT '0.3',
-                category TEXT NOT NULL DEFAULT 'C', authorization TEXT NOT NULL DEFAULT 'unverified',
+                category TEXT NOT NULL DEFAULT 'C', authorization_status TEXT NOT NULL DEFAULT 'unverified',
                 payment_capable INTEGER NOT NULL DEFAULT 0, permitted INTEGER NOT NULL DEFAULT 0,
                 verified_at REAL NOT NULL, status TEXT NOT NULL DEFAULT 'discovered',
                 next_contact REAL NOT NULL DEFAULT 0, last_contact REAL,

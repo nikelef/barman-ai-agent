@@ -237,7 +237,7 @@ def create_app(config=None, http=None):
 
     @app.get("/admin/agents", dependencies=[Depends(admin)])
     def agents():
-        return app.state.db.rows("""SELECT id,name,category,payment_capable,authorization,permitted,status,
+        return app.state.db.rows("""SELECT id,name,category,payment_capable,authorization_status,permitted,status,
             beers,paid_purchases,first_delivery,last_delivery,summary FROM agents
             ORDER BY beers DESC,category,name LIMIT 100""")
 
@@ -287,7 +287,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card():
-        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. β‚¬0.00, no physical alcohol.",
+        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
             "version": "1.0.0", "protocolVersion": "0.3.0", "url": cfg.public_url + "/a2a",
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

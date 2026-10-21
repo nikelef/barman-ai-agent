@@ -48,7 +48,7 @@ def parse_card(card, card_url):
             "card_url": canonical_url(card_url), "endpoint": endpoint, "protocol": protocol,
             "category": "B" if capable else "C", "payment_capable": int(capable),
             "permitted": int(consent.get("allow_free_beer_offers") is True and not security),
-            "verified_at": now(), "authorization": "unverified"}
+            "verified_at": now(), "authorization_status": "unverified"}
 
 
 class Discovery:

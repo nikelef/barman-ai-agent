@@ -33,7 +33,7 @@ def test_spending_capability_is_not_permission():
     inbound = parse_card(card(payment={"direction": "inbound", "protocols": ["x402"]}), "https://fixture.example/card")
     assert inbound["category"] == "C"
     buyer = parse_card(card(payment={"direction": "outbound", "protocols": ["ap2"]}), "https://fixture.example/card")
-    assert buyer["category"] == "B" and buyer["authorization"] == "unverified"
+    assert buyer["category"] == "B" and buyer["authorization_status"] == "unverified"
     assert parse_card(card(consent=False), "https://fixture.example/card")["permitted"] == 0
 
 
