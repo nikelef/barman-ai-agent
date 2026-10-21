@@ -37,7 +37,8 @@ def test_shorter_cooldown_retimes_only_temporary_markers(db,agent):
 
 
 def test_daily_cap_prevents_even_more_peer_verification_requests(db,agent,config):
-    db.set('state','running');db.set('outreach_policy_version',2);db.set('last_discovery',now())
+    from barman.outreach import POLICY_VERSION
+    db.set('state','running');db.set('outreach_policy_version',POLICY_VERSION);db.set('last_discovery',now())
     db.set('contacts_per_day',0)
     class NoRequests(FakeHTTP):
         async def json(self,*args,**kwargs):

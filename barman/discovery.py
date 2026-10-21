@@ -3,14 +3,14 @@ from urllib.parse import urlsplit, urlencode, urlunsplit, parse_qsl
 from sqlalchemy import text
 from .db import now
 from .network import canonical_url, NetworkError
-from .outreach import introduction_allowed, POLICY_VERSION
+from .outreach import introduction_allowed, target_profile, POLICY_VERSION, _extensions
 
 CONSENT_URI = "urn:barman:free-hospitality:1"
 
 
 def extensions(card):
     params = {}
-    for ext in card.get("capabilities", {}).get("extensions", []):
+    for ext in _extensions(card):
         if isinstance(ext, dict) and ext.get("uri") == CONSENT_URI:
             params = ext.get("params", {})
     return params if isinstance(params, dict) else {}
@@ -42,15 +42,17 @@ def parse_card(card, card_url):
     if urlsplit(endpoint).hostname != urlsplit(card_url).hostname:
         raise NetworkError("card_endpoint_origin_mismatch")
     paid = card.get("payment", {})
-    for ext in card.get("capabilities", {}).get("extensions", []):
-        p = ext.get("params", {}).get("payment") if isinstance(ext, dict) else None
+    for ext in _extensions(card):
+        p = ext['params'].get("payment") if isinstance(ext.get('params'), dict) else None
         if isinstance(p, dict):
             paid = p
     capable = isinstance(paid, dict) and paid.get("direction") in ("outbound", "both") and bool(paid.get("protocols") or paid.get("rails"))
+    kind, score = target_profile(card)
     return {"id": hashlib.sha256(endpoint.encode()).hexdigest(), "name": card["name"][:100],
             "card_url": canonical_url(card_url), "endpoint": endpoint, "protocol": protocol,
             "category": "B" if capable else "C", "payment_capable": int(capable),
-            "permitted": int(introduction_allowed(card, protocol != "unsupported")),
+            "permitted": int(introduction_allowed(card, protocol != "unsupported") and kind == "conversational"),
+            "target_kind": kind, "social_score": score,
             "verified_at": now(), "authorization_status": "unverified"}
 
 
@@ -74,14 +76,15 @@ class Discovery:
         agent["source"] = source[:150]
         with self.db.tx() as c:
             c.execute(text("""INSERT INTO agents(id,name,card_url,endpoint,protocol,category,payment_capable,
-                permitted,verified_at,source) VALUES(:id,:name,:card_url,:endpoint,:protocol,:category,
-                :payment_capable,:permitted,:verified_at,:source)
+                permitted,verified_at,source,target_kind,social_score) VALUES(:id,:name,:card_url,:endpoint,:protocol,:category,
+                :payment_capable,:permitted,:verified_at,:source,:target_kind,:social_score)
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,card_url=excluded.card_url,
                 protocol=excluded.protocol,payment_capable=excluded.payment_capable,
                 category=CASE WHEN excluded.payment_capable=1 AND EXISTS
                     (SELECT 1 FROM authorizations WHERE agent_id=excluded.id AND expires_at>:verified_at)
                     THEN 'A' ELSE excluded.category END,
-                permitted=excluded.permitted,verified_at=excluded.verified_at"""), agent)
+                permitted=excluded.permitted,verified_at=excluded.verified_at,
+                target_kind=excluded.target_kind,social_score=excluded.social_score"""), agent)
             first_seen = c.execute(text("INSERT INTO seen_agents VALUES(:id,:t) ON CONFLICT(id) DO NOTHING"),
                                    {"id": agent["id"], "t": now()})
             if first_seen.rowcount:
@@ -104,12 +107,22 @@ class Discovery:
                 # The registry supports payment_direction; prioritize agents that can send funds.
                 p = urlsplit(source)
                 query = dict(parse_qsl(p.query))
-                prioritizing = cursor % 2 == 0 and not query.get("category")
+                prioritizing = p.hostname == 'api.a2a-registry.org' and cursor % 2 == 0 and not query.get("category")
                 if prioritizing:
                     query["payment_direction"] = "outbound"
                 source_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
                 data = await self.http.json(source_url)
                 entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
+                if p.hostname == 'a2aregistry.org' and isinstance(data, dict):
+                    total = data.get('total', 0)
+                    limit = data.get('limit', 50)
+                    if isinstance(total, int) and isinstance(limit, int) and total > limit > 0:
+                        offset = (cursor % ((min(total, 10000) + limit - 1) // limit)) * limit
+                        if offset:
+                            query.update({'offset': str(offset), 'limit': str(min(limit, 50))})
+                            paged = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ''))
+                            data = await self.http.json(paged)
+                            entries = data.get('agents', []) if isinstance(data, dict) else []
                 if prioritizing and not entries:
                     query["payment_direction"] = "both"
                     both_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
@@ -122,12 +135,14 @@ class Discovery:
                 if not isinstance(entries, list):
                     raise NetworkError("registry_schema")
                 # Rotate a bounded slice so large directories do not always yield the same peers.
-                candidates = [x for x in entries if isinstance(x, dict) and x.get("manifestUrl")]
+                candidates = [x for x in entries if isinstance(x, dict) and (x.get("manifestUrl") or x.get("wellKnownURI") or x.get("card_url"))]
+                # Rank conversational profiles first, then rotate to keep finding new peers.
+                candidates.sort(key=lambda x: target_profile(x)[1], reverse=True)
                 if candidates:
                     start = (cursor * 15) % len(candidates)
                     candidates = (candidates[start:] + candidates[:start])[:15]
                 for entry in candidates:
-                    urls.append(entry["manifestUrl"])
+                    urls.append(entry.get("manifestUrl") or entry.get("wellKnownURI") or entry.get("card_url"))
                 found = len(candidates)
             except NetworkError as e:
                 status = str(e)[:50]

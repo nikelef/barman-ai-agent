@@ -2,7 +2,7 @@ import asyncio
 import pytest
 from barman.discovery import parse_card, Discovery
 from barman.delivery import Delivery
-from barman.outreach import introduction_allowed
+from barman.outreach import introduction_allowed, POLICY_VERSION
 from barman.worker import Worker, unpack
 from barman.network import NetworkError
 from barman.db import now
@@ -103,7 +103,7 @@ def test_recently_discovered_agents_are_requalified_after_policy_upgrade(db,agen
     net=FakeHTTP();net.card=public_social()
     worker=Worker(db,net,Discovery(db,net,config),Delivery(db))
     asyncio.run(worker.cycle())
-    assert db.get('outreach_policy_version')==2
+    assert db.get('outreach_policy_version')==POLICY_VERSION
     assert len(net.sent)==2
     assert db.agent(agent['id'])['beers']==1
 

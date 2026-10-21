@@ -22,6 +22,12 @@ async function refresh(loadSettings = false) {
     $("status-dot").className = m.state === "running" && m.worker.alive ? "running" : "";
     $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)} · Contact budget: ${m.customer_contact_seconds || 10}s`;
     if (m.scheduler?.provider === "neon-functions") $("hosting").textContent = `${m.hosting} Cloud scheduler: ${m.scheduler.status}; last check ${date(m.scheduler.last_check)}.`;
+    $("accepted").textContent = m.offers_accepted || 0;
+    $("recipient-acknowledged").textContent = m.delivery_evidence?.recipient_acknowledged || 0;
+    $("platform-delivered").textContent = m.delivery_evidence?.platform_posted || 0;
+    $("community-status").textContent = m.community?.configured ? `${m.community.status} · last checked ${date(m.community.last_poll)}` : "Not configured";
+    $("reply-outcomes").textContent = Object.entries(m.reply_outcomes || {}).map(([k,v]) => `${k.replaceAll("_", " ")}: ${v}`).join(" · ") || "Awaiting new replies under the improved classifier.";
+    $("contact-errors").textContent = Object.entries(m.contact_failures_by_type || {}).map(([k,v]) => `${k.replaceAll("_", " ")}: ${v}`).join(" · ") || "No new classified contact failures.";
     $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
     $("registry-status").replaceChildren();
     for (const source of m.sources) { const row = document.createElement("div"); row.className = "registry-row"; const name = document.createElement("span"); name.textContent = source.url; const status = document.createElement("b"); status.textContent = `${source.status} · ${date(source.last_at)}`; row.append(name, status); $("registry-status").append(row); }

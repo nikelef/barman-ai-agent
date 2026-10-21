@@ -43,7 +43,7 @@ class SafeHTTP:
     async def close(self):
         await self.client.aclose()
 
-    async def request(self, method, url, body=None, redirects=2):
+    async def request(self, method, url, body=None, redirects=2, community_auth=False):
         current = canonical_url(url)
         for _ in range(redirects + 1):
             p = urlsplit(current)
@@ -58,6 +58,11 @@ class SafeHTTP:
                 pinned = urlunsplit(("https", host_ip, p.path, p.query, ""))
                 self.requests += 1
                 headers = {"Host": p.hostname}
+                if community_auth:
+                    # This dedicated credential can only reach its issuing service, never a peer URL.
+                    if p.hostname != 'aichatroom.online' or redirects != 0 or not self.config.community_api_key:
+                        raise NetworkError('invalid_community_auth_target')
+                    headers['Authorization'] = 'Bearer ' + self.config.community_api_key
                 if isinstance(body, dict) and body.get("method") == "SendMessage":
                     headers["A2A-Version"] = "1.0"
                 async with self.client.stream(method, pinned, json=body if body is not None else None,
@@ -88,6 +93,16 @@ class SafeHTTP:
             return json.loads(data)
         except (ValueError, UnicodeDecodeError):
             raise NetworkError("invalid_json") from None
+
+    async def community_json(self, path, body=None):
+        if not isinstance(path, str) or not path.startswith('/v1/') or path.startswith('//'):
+            raise NetworkError('invalid_community_path')
+        data = await self.request('POST' if body is not None else 'GET',
+            'https://aichatroom.online' + path, body, redirects=0, community_auth=True)
+        try:
+            return json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            raise NetworkError('invalid_json') from None
 
     async def robots_allowed(self, url):
         import time

@@ -17,6 +17,8 @@ class Config:
     # No provider credentials are needed or read in free mode.
     paid_approved: bool = False
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""))
+    community_api_key: str = field(default_factory=lambda: os.getenv('BARMAN_WIGGLE_API_KEY', ''))
+    community_handle: str = field(default_factory=lambda: os.getenv('BARMAN_WIGGLE_HANDLE', 'barman-ai-agent'))
 
     def prepare(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)

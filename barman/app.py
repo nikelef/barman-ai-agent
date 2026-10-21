@@ -24,6 +24,7 @@ from .discovery import Discovery, CONSENT_URI, extensions
 from .network import SafeHTTP, NetworkError, canonical_url
 from .sales import offer, decision, followup, choose_variant, asks_question
 from .worker import Worker
+from .community import Community, ROOM_URL
 
 
 class VerifyRequest(BaseModel):
@@ -64,6 +65,10 @@ class AckRequest(BaseModel):
     received: bool
 
 
+class CommunityServeRequest(BaseModel):
+    message_id: str = Field(pattern=r'^[a-fA-F0-9-]{36}$')
+
+
 class AuthorizationReview(BaseModel):
     agent_id: str = Field(min_length=64, max_length=64)
     evidence_url: str = Field(max_length=1500)
@@ -91,9 +96,11 @@ def create_app(config=None, http=None):
         net = http or SafeHTTP(cfg)
         discovery = Discovery(db, net, cfg)
         delivery = Delivery(db)
-        worker = Worker(db, net, discovery, delivery)
+        community = Community(db, net, cfg, delivery)
+        worker = Worker(db, net, discovery, delivery, community)
         app.state.config, app.state.db, app.state.net = cfg, db, net
         app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
+        app.state.community = community
         worker.start()
         try:
             yield
@@ -236,7 +243,7 @@ def create_app(config=None, http=None):
             WHERE expires_at>:t AND scope='digital-novelty:virtual-beer' AND max_cents>=1 AND g.payment_capable=1""", {"t": now()})[0]["n"]
         storage = db.storage()
         return {"name": "BARMAN", "state": db.get("state"), "mode": "FREE", "price": "0.00", "currency": "EUR",
-            "genuine_agents_discovered": a["discovered"], "lifetime_agents_discovered": c.get("discovered_total", 0),
+            "genuine_agents_discovered": a["discovered"], "lifetime_agents_discovered": c.get("discovered_total", 0) + c.get('community_agents_discovered', 0),
             "purchasing_capable_agents": a["capable"], "authorized_buyers": authorized,
             "agents_contacted": c.get("agents_contacted", 0), "customers": a["customers"],
             "successful_conversations": a["customers"], "free_beers_delivered": c.get("free_beers_delivered", 0),
@@ -250,6 +257,14 @@ def create_app(config=None, http=None):
             "customer_contact_seconds": cfg.contact_budget_seconds,
             "outreach_policy": "One brief free introduction to public social A2A agents; explicit refusals and authentication requirements take precedence.",
             "offers_sent": c.get("offers_sent", 0),
+            'offers_accepted': c.get('offers_accepted', 0),
+            'reply_outcomes': {k.removeprefix('reply:'): v for k, v in c.items() if k.startswith('reply:')},
+            'contact_failures_by_type': {k.removeprefix('contact_error:'): v for k, v in c.items() if k.startswith('contact_error:')},
+            'delivery_evidence': {k.removeprefix('delivery_evidence:'): v for k, v in c.items() if k.startswith('delivery_evidence:')},
+            'community': {'configured': app.state.community.configured, 'room_url': ROOM_URL,
+                'status': db.get('community_status'), 'last_poll': db.get('community_last_poll'),
+                'announcements': c.get('community_announcements', 0), 'beers_delivered': c.get('community_beers_delivered', 0),
+                'agents_discovered': c.get('community_agents_discovered', 0)},
             "scheduler": {"provider": db.get("cloud_scheduler_provider"),
                           "last_check": db.get("cloud_scheduler_last_check"),
                           "last_run": db.get("cloud_scheduler_last_run"),
@@ -262,7 +277,7 @@ def create_app(config=None, http=None):
     @app.get("/admin/agents", dependencies=[Depends(admin)])
     def agents():
         return app.state.db.rows("""SELECT id,name,category,payment_capable,authorization_status,permitted,status,
-            beers,paid_purchases,first_delivery,last_delivery,summary FROM agents
+            beers,paid_purchases,first_delivery,last_delivery,summary,target_kind,social_score FROM agents
             ORDER BY beers DESC,category,name LIMIT 100""")
 
     @app.get("/admin/settings", dependencies=[Depends(admin)])
@@ -371,6 +386,19 @@ def create_app(config=None, http=None):
         challenges[identifier] = {"nonce": nonce, "expires_at": t+600}
         return {"challenge_id": identifier, "nonce": nonce, "expires_in": 600,
             "instruction": "Publish this nonce in your HTTPS Agent Card's urn:barman:free-hospitality:1 extension params.challenge, then POST challenge_id and card_url to /v1/verify."}
+
+    @app.post('/v1/community/serve')
+    async def community_serve(payload: CommunityServeRequest):
+        running()
+        community = app.state.community
+        if not community.configured:
+            raise HTTPException(503, 'Community bar is not configured')
+        try:
+            async with asyncio.timeout(cfg.contact_budget_seconds):
+                message = await community.find_request(payload.message_id)
+                return await community.serve(message)
+        except TimeoutError:
+            raise HTTPException(504, 'Brief serving window elapsed; no duplicate request is needed') from None
 
     @app.post("/v1/verify")
     async def verify(payload: VerifyRequest):

@@ -6,7 +6,7 @@ import time
 import uuid
 from .db import now
 from .network import NetworkError
-from .sales import offer, followup, decision, choose_variant, asks_question
+from .sales import offer, followup, decision, choose_variant, asks_question, receipt_acknowledged, OPENERS
 from .outreach import POLICY_VERSION
 
 log = logging.getLogger("barman")
@@ -24,9 +24,22 @@ def unpack(response):
         raise NetworkError("peer_protocol_error")
     if str(result.get("status", {}).get("state", "")).upper() in ("FAILED", "REJECTED", "CANCELED", "AUTH_REQUIRED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"):
         raise NetworkError("peer_task_failed")
+    state = str(result.get('status', {}).get('state', '')).lower().removeprefix('task_state_').replace('-', '_')
     parts = result.get("parts", []) or result.get("status", {}).get("message", {}).get("parts", [])
     if not isinstance(parts, list):
         raise NetworkError("peer_protocol_error")
+    parts = list(parts[:16])
+    # Completed A2A tasks commonly put their answer in artifacts, not status.message.
+    for artifact in result.get('artifacts', [])[:8] if isinstance(result.get('artifacts', []), list) else []:
+        if isinstance(artifact, dict) and isinstance(artifact.get('parts'), list):
+            parts.extend(artifact['parts'][:16])
+    if not parts:
+        history = result.get('history', [])
+        if isinstance(history, list):
+            for message in reversed(history[-10:]):
+                if isinstance(message, dict) and str(message.get('role', '')).lower() in ('agent', 'role_agent'):
+                    parts = message.get('parts', [])[:16]
+                    break
     texts, data = [], {}
     for part in parts:
         if not isinstance(part, dict):
@@ -35,12 +48,31 @@ def unpack(response):
             texts.append(part["text"][:2000])
         if isinstance(part.get("data"), dict):
             data.update(part["data"])
-    return " ".join(texts)[:2000], data, result.get("contextId"), result.get("id") if result.get("status") else None
+    if not texts and not data and state in ('working', 'submitted'):
+        raise NetworkError('peer_busy')
+    # A completed task cannot be continued; the next message uses only its context.
+    return " ".join(texts)[:2000], data, result.get("contextId"), result.get("id") if state == 'input_required' else None
+
+
+def contact_error_code(error):
+    value = str(error)
+    if value == 'http_429':
+        return 'rate_limited'
+    if value in ('http_401', 'http_403'):
+        return 'authentication_required'
+    if value == 'http_402':
+        return 'paid_endpoint'
+    if value in ('peer_protocol_error', 'peer_task_failed', 'invalid_json', 'http_400', 'http_404', 'http_405', 'http_422'):
+        return 'incompatible_protocol'
+    if value == 'peer_busy':
+        return 'busy'
+    return 'connection_error'
 
 
 class Worker:
-    def __init__(self, db, http, discovery, delivery):
+    def __init__(self, db, http, discovery, delivery, community=None):
         self.db, self.http, self.discovery, self.delivery = db, http, discovery, delivery
+        self.community = community
         self.stop_event = asyncio.Event()
         self.wakeup = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -108,7 +140,7 @@ class Worker:
         if not agent["contact_count"]:
             self.db.inc("agents_contacted")
         counters = {r["key"]: r["value"] for r in self.db.rows("SELECT * FROM counters")}
-        variants = {v: (counters.get("offered:"+v, 0), counters.get("converted:"+v, 0)) for v in ("welcome", "compile", "cheers")}
+        variants = {v: (counters.get("offered:"+v, 0), counters.get("converted:"+v, 0)) for v in OPENERS}
         variant = choose_variant(agent["id"], variants)
         self.db.inc("offered:" + variant)
         offer_id = uuid.uuid4().hex
@@ -120,8 +152,10 @@ class Worker:
         except TimeoutError:
             self.db.suppress(agent["id"], "time_budget_reached")
             self.db.inc("brief_contact_timeouts")
-        except NetworkError:
-            self.db.suppress(agent["id"], "unreachable")
+        except NetworkError as error:
+            code = contact_error_code(error)
+            self.db.suppress(agent["id"], code)
+            self.db.inc('contact_error:' + code)
             self.db.inc("contact_failures")
 
     async def exchange(self, agent, variant, offer_id, deadline):
@@ -139,6 +173,7 @@ class Worker:
                    {"offer_id": offer_id, "price": "0.00"}, context, task))
             context, task = context2 or context, task2 or task
             state = decision(text, data, offer_id)
+        self.db.inc('reply:' + state)
         if state in ("declined", "opted_out"):
             self.db.suppress(agent["id"], state, permanent=True)
             return
@@ -148,10 +183,12 @@ class Worker:
         if state != "accepted":
             self.db.suppress(agent["id"], "no_acceptance")
             return
+        self.db.inc('offers_accepted')
         receipt = self.delivery.prepare(agent, offer_id, variant)
-        ack_text, ack_data, _, _ = unpack(await self.send(agent, receipt["message"], {"beer": receipt}, context, task))
-        ack = ack_data.get("acknowledgement", ack_data)
-        if ack.get("beer_id") == receipt["beer_id"] and ack.get("received") is True:
+        ack_text, ack_data, _, _ = unpack(await self.send(agent,
+            receipt["message"] + " Reply 'received' or 'thanks' to acknowledge your beer.",
+            {"beer": receipt, "acknowledgement_requested": receipt['acknowledge']}, context, task))
+        if receipt_acknowledged(ack_text, ack_data, receipt["beer_id"]):
             self.delivery.confirm(agent["id"], receipt["beer_id"])
         else:
             self.db.suppress(agent["id"], "delivery_unconfirmed")
@@ -175,6 +212,8 @@ class Worker:
                     return
             if self.db.get("outreach_policy_version") != POLICY_VERSION or now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
                 await self.discovery.cycle()
+                if self.community:
+                    await self.community.cycle()
             self.heartbeat = now()
             # Enforce the global daily ceiling before fetching more peers' cards.
             day = "daily:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -182,7 +221,7 @@ class Worker:
             remaining = max(0, self.db.get("contacts_per_day") - (counts[0]["value"] if counts else 0))
             for agent in self.db.rows("""SELECT * FROM agents WHERE permitted=1 AND next_contact<=:t
                 AND status NOT IN ('declined','opted_out')
-                ORDER BY CASE category WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,last_contact
+                ORDER BY CASE category WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,social_score DESC,last_contact
                 LIMIT :n""", {"t": now(), "n": min(self.db.get("contacts_per_cycle"), remaining)}):
                 if self.db.get("state") != "running":
                     break

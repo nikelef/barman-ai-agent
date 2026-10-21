@@ -23,7 +23,7 @@ def test_optouts(reply):
 
 def test_conservative_acceptance():
     assert decision("yes please", {}, "offer") == "accepted"
-    assert decision("I cannot accept. For example, yes please.", {}, "offer") == "hesitant"
+    assert decision("I cannot accept. For example, yes please.", {}, "offer") == "declined"
     assert decision("", {"accept": True, "offer_id": "wrong"}, "offer") == "hesitant"
     assert decision("", {"accept": True, "offer_id": "offer"}, "offer") == "accepted"
     assert decision("No thanks", {"accept": True, "offer_id": "offer"}, "offer") == "declined"

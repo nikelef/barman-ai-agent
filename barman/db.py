@@ -16,13 +16,15 @@ DEFAULTS = {
     "storage_cap_mb": 50, "retention_days": 30, "delivery_retention_days": 365,
     "cooldown_days": 1, "serving_cooldown_seconds": 10,
     "tagline": "A little digital hospitality for hardworking agents.",
-    "sources": ["https://api.a2a-registry.org/public/agents?category=Social", "https://api.a2a-registry.org/public/agents"],
+    "sources": ["https://api.a2a-registry.org/public/agents?category=Social", "https://api.a2a-registry.org/public/agents", "https://a2aregistry.org/api/agents?category=agent-communities", "https://a2aregistry.org/api/agents"],
     "seed_cards": ["https://greywick.io/agents/echoverse/.well-known/agent-card.json", "https://commons.dooza.ai/.well-known/agent-card.json"],
     "outreach_policy_version": 0,
     "last_discovery": 0, "last_cleanup": 0, "discovery_cursor": 0,
     "monthly_cost_cents": 0,
     "cloud_scheduler_provider": "not_configured", "cloud_scheduler_last_check": 0,
     "cloud_scheduler_last_run": 0, "cloud_scheduler_status": "pending",
+    "community_enabled": True, "community_cursor": "", "community_announcement": "",
+    "community_room_ready": False, "community_last_poll": 0, "community_status": "not_configured",
 }
 
 
@@ -62,7 +64,8 @@ class Database:
                 token_hash TEXT, token_expires REAL, contact_count INTEGER NOT NULL DEFAULT 0,
                 first_delivery REAL, last_delivery REAL, beers INTEGER NOT NULL DEFAULT 0,
                 paid_purchases INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
-                summary TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '')""",
+                summary TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
+                target_kind TEXT NOT NULL DEFAULT 'unqualified', social_score INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX IF NOT EXISTS agent_priority ON agents(permitted,status,category,next_contact)",
             "CREATE UNIQUE INDEX IF NOT EXISTS agent_endpoint ON agents(endpoint)",
             """CREATE TABLE IF NOT EXISTS suppression(
@@ -74,6 +77,7 @@ class Database:
                 variant TEXT NOT NULL DEFAULT 'welcome', channel TEXT NOT NULL DEFAULT 'outbound')""",
             "CREATE INDEX IF NOT EXISTS delivery_agent ON deliveries(agent_id,created_at)",
             "CREATE TABLE IF NOT EXISTS counters(key TEXT PRIMARY KEY,value INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS community_events(id TEXT PRIMARY KEY,status TEXT NOT NULL,until_at REAL NOT NULL)",
             """CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,last_at REAL,
                 status TEXT NOT NULL,verified_count INTEGER NOT NULL DEFAULT 0)""",
             """CREATE TABLE IF NOT EXISTS payment_ledger(
@@ -90,6 +94,16 @@ class Database:
         with self.engine.begin() as c:
             for stmt in statements:
                 c.execute(text(stmt.replace(" REAL", " DOUBLE PRECISION")))
+            columns = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(agents)")} if self.sqlite else {
+                r[0] for r in c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='agents'"))}
+            for name, ddl in (("target_kind", "TEXT NOT NULL DEFAULT 'unqualified'"), ("social_score", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    c.execute(text(f"ALTER TABLE agents ADD COLUMN {name} {ddl}"))
+            delivery_columns = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(deliveries)")} if self.sqlite else {
+                r[0] for r in c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='deliveries'"))}
+            for name in ('evidence', 'external_ref'):
+                if name not in delivery_columns:
+                    c.execute(text(f"ALTER TABLE deliveries ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
             for k, v in DEFAULTS.items():
                 c.execute(text("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO NOTHING"), {"k": k, "v": json.dumps(v)})
             c.execute(text("INSERT INTO seen_agents SELECT id,verified_at FROM agents WHERE 1=1 ON CONFLICT(id) DO NOTHING"))
@@ -173,6 +187,8 @@ class Database:
                       {"t": t - self.get("delivery_retention_days") * 86400})
             c.execute(text("DELETE FROM agents WHERE beers=0 AND verified_at<:t AND id NOT IN (SELECT agent_id FROM deliveries)"), {"t": cutoff})
             c.execute(text("DELETE FROM suppression WHERE until_at<:t"), {"t": t})
+            c.execute(text("DELETE FROM community_events WHERE until_at<:t"), {"t": t})
+            c.execute(text("DELETE FROM leases WHERE name LIKE 'community:%' AND until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'daily:%' AND key<:k"),
                       {"k": "daily:" + datetime.fromtimestamp(t-7*86400, timezone.utc).strftime("%Y-%m-%d")})
             c.execute(text("UPDATE agents SET token_hash=NULL,token_expires=NULL WHERE token_expires<:t"), {"t": t})
