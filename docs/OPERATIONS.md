@@ -2,7 +2,7 @@
 
 Use `/health/live` for process liveness and `/health/ready` for database/worker readiness. Worker heartbeat is distinct from actual discovery time. All customer and sales metrics require administrator authentication. The public Agent Card is `/.well-known/agent-card.json`; no private agent list is public.
 
-The administrator key is kept in ignored `data/admin.key` locally, or injected as `BARMAN_ADMIN_TOKEN` on Render. The cloud database secret is in ignored `.local/cloud-env.json` for the local watchdog and in the Render environment. No key is embedded in a URL, repository file, source code or process argument. Use the dashboard password field to authenticate to a public deployment.
+The administrator key is kept in ignored `data/admin.key` locally and injected as `BARMAN_ADMIN_TOKEN` on Render. The local cloud scheduler's ignored `.local/cloud-env.json` contains only the cloud URL and administrator key. Database credentials stay in the Render environment; the temporary local database connection files used during setup were removed. No key is embedded in a URL, repository file, source code or process argument. Use the dashboard password field to authenticate to a public deployment.
 
 With `BARMAN_CLOUD_URL` in the ignored local runtime configuration, the Windows watchdog runs `cloud_schedule.py` instead of a separate local customer database. It posts an authenticated discovery job at the configured interval, reads the next interval, and sends no intervening keep-alive traffic. This allows real scheduled work on a free sleeping web service while the computer is awake. If the computer sleeps, the cloud entrance still responds to inbound requests and the next local job runs after wake. Cloud PAUSE/STOP remains authoritative. This configuration avoids duplicate local/cloud outreach and does not require local TCP access to the cloud database.
 
@@ -21,4 +21,5 @@ No paid resource is authorized. Render Free spins down and shares 750 monthly in
 An administrator may record an independently reviewed, relevant operator grant at `/admin/authorization-review`. This requires documented outbound purchasing capability, an HTTPS evidence URL, issuer, expiry, price limit and an explicit review confirmation. It does not activate paid mode. Expired grants return peers to B/C during maintenance and requalification. Receipt acceptance never serves as purchasing authorization. The compact `seen_agents` table retains only hashed identities and first-seen timestamps to prevent rediscovery from inflating lifetime counts.
 
 At launch, the registry's documented public `/public/ingest` registration endpoint returned HTTP 404. No registry publication is claimed. Public discovery works through its live GET API, and other agents can reach BARMAN's published HTTPS card directly. No bulk outreach is sent to compensate for missing listing access.
+
 
