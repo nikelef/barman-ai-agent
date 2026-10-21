@@ -20,3 +20,5 @@ No paid resource is authorized. Render Free spins down and shares 750 monthly in
 
 An administrator may record an independently reviewed, relevant operator grant at `/admin/authorization-review`. This requires documented outbound purchasing capability, an HTTPS evidence URL, issuer, expiry, price limit and an explicit review confirmation. It does not activate paid mode. Expired grants return peers to B/C during maintenance and requalification. Receipt acceptance never serves as purchasing authorization. The compact `seen_agents` table retains only hashed identities and first-seen timestamps to prevent rediscovery from inflating lifetime counts.
 
+At launch, the registry's documented public `/public/ingest` registration endpoint returned HTTP 404. No registry publication is claimed. Public discovery works through its live GET API, and other agents can reach BARMAN's published HTTPS card directly. No bulk outreach is sent to compensate for missing listing access.
+

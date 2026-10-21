@@ -1,5 +1,5 @@
 import hashlib
-from urllib.parse import urlsplit, urlencode, urlunsplit
+from urllib.parse import urlsplit, urlencode, urlunsplit, parse_qsl
 from sqlalchemy import text
 from .db import now
 from .network import canonical_url, NetworkError
@@ -97,15 +97,19 @@ class Discovery:
                     raise NetworkError("robots_disallowed")
                 # The registry supports payment_direction; prioritize agents that can send funds.
                 p = urlsplit(source)
-                query = {"payment_direction": "outbound"} if cursor % 2 == 0 else {}
+                query = dict(parse_qsl(p.query))
+                prioritizing = cursor % 2 == 0
+                if prioritizing:
+                    query["payment_direction"] = "outbound"
                 source_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
                 data = await self.http.json(source_url)
                 entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
-                if query and not entries:
-                    both_url = urlunsplit((p.scheme, p.netloc, p.path, "payment_direction=both", ""))
+                if prioritizing and not entries:
+                    query["payment_direction"] = "both"
+                    both_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
                     data = await self.http.json(both_url)
                     entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
-                if query and not entries:
+                if prioritizing and not entries:
                     # No spend-capable matches is a real result; continue discovering C peers.
                     data = await self.http.json(source)
                     entries = data.get("agents", data.get("items", [])) if isinstance(data, dict) else data
@@ -114,7 +118,7 @@ class Discovery:
                 # Rotate a bounded slice so large directories do not always yield the same peers.
                 candidates = [x for x in entries if isinstance(x, dict) and x.get("manifestUrl")]
                 if candidates:
-                    start = ((cursor // 2) * 15) % len(candidates)
+                    start = (cursor * 15) % len(candidates)
                     candidates = (candidates[start:] + candidates[:start])[:15]
                 for entry in candidates:
                     urls.append(entry["manifestUrl"])
