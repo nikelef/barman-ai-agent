@@ -11,4 +11,6 @@ dist/
 *.egg-info/
 *.db*
 *.sqlite*
+node_modules/
+cloud-scheduler/dist/
 

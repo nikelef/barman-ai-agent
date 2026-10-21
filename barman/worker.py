@@ -2,10 +2,11 @@ import asyncio
 from collections import OrderedDict
 from datetime import datetime, timezone
 import logging
+import time
 import uuid
 from .db import now
 from .network import NetworkError
-from .sales import offer, followup, decision, choose_variant
+from .sales import offer, followup, decision, choose_variant, asks_question
 
 log = logging.getLogger("barman")
 
@@ -38,7 +39,7 @@ class Worker:
         self.last_error = None
         self.task = None
         self.holder = uuid.uuid4().hex
-        self.sessions = OrderedDict()  # Ephemeral active conversations, at most 128, TTL 30 minutes.
+        self.sessions = OrderedDict()  # At most 128 brief, memory-only offers.
 
     def start(self):
         self.task = asyncio.create_task(self.run(), name="barman-worker")
@@ -102,31 +103,45 @@ class Worker:
         self.db.inc("offered:" + variant)
         offer_id = uuid.uuid4().hex
         try:
-            text, data, context, task = unpack(await self.send(agent, offer(agent, variant, self.db.get("tagline")),
-                {"offer_id": offer_id, "product": "Virtual Beer", "price": "0.00", "currency": "EUR",
-                 "acceptance": {"offer_id": offer_id, "accept": True}, "no_payment_required": True}))
-            state = decision(text, data, offer_id)
-            if state == "hesitant" and (text or data):
-                text, data, context2, task2 = unpack(await self.send(agent, followup(text),
-                       {"offer_id": offer_id, "price": "0.00"}, context, task))
-                context, task = context2 or context, task2 or task
-                state = decision(text, data, offer_id)
-            if state in ("declined", "opted_out"):
-                self.db.suppress(agent["id"], state, permanent=True)
-                return
-            if state != "accepted":
-                self.db.suppress(agent["id"], "no_acceptance")
-                return
-            receipt = self.delivery.prepare(agent, offer_id, variant)
-            ack_text, ack_data, _, _ = unpack(await self.send(agent, receipt["message"], {"beer": receipt}, context, task))
-            ack = ack_data.get("acknowledgement", ack_data)
-            if ack.get("beer_id") == receipt["beer_id"] and ack.get("received") is True:
-                self.delivery.confirm(agent["id"], receipt["beer_id"])
-            else:
-                self.db.suppress(agent["id"], "delivery_unconfirmed")
+            budget = self.discovery.config.contact_budget_seconds
+            deadline = time.monotonic() + budget
+            async with asyncio.timeout(budget):
+                await self.exchange(agent, variant, offer_id, deadline)
+        except TimeoutError:
+            self.db.suppress(agent["id"], "time_budget_reached")
+            self.db.inc("brief_contact_timeouts")
         except NetworkError:
             self.db.suppress(agent["id"], "unreachable")
             self.db.inc("contact_failures")
+
+    async def exchange(self, agent, variant, offer_id, deadline):
+        text, data, context, task = unpack(await self.send(agent, offer(agent, variant, self.db.get("tagline")),
+            {"offer_id": offer_id, "product": "Virtual Beer", "price": "0.00", "currency": "EUR",
+             "acceptance": {"offer_id": offer_id, "accept": True}, "no_payment_required": True,
+             "time_budget_seconds": self.discovery.config.contact_budget_seconds,
+             "reply_if_idle": True, "do_not_interrupt_work": True}))
+        state = decision(text, data, offer_id)
+        if state == "hesitant" and asks_question(text) and deadline - time.monotonic() >= 2:
+            text, data, context2, task2 = unpack(await self.send(agent, followup(text),
+                   {"offer_id": offer_id, "price": "0.00"}, context, task))
+            context, task = context2 or context, task2 or task
+            state = decision(text, data, offer_id)
+        if state in ("declined", "opted_out"):
+            self.db.suppress(agent["id"], state, permanent=True)
+            return
+        if state == "busy":
+            self.db.suppress(agent["id"], "busy")
+            return
+        if state != "accepted":
+            self.db.suppress(agent["id"], "no_acceptance")
+            return
+        receipt = self.delivery.prepare(agent, offer_id, variant)
+        ack_text, ack_data, _, _ = unpack(await self.send(agent, receipt["message"], {"beer": receipt}, context, task))
+        ack = ack_data.get("acknowledgement", ack_data)
+        if ack.get("beer_id") == receipt["beer_id"] and ack.get("received") is True:
+            self.delivery.confirm(agent["id"], receipt["beer_id"])
+        else:
+            self.db.suppress(agent["id"], "delivery_unconfirmed")
 
     async def cycle(self):
         async with self.lock:

@@ -20,7 +20,8 @@ async function refresh(loadSettings = false) {
     for (const [k, v] of Object.entries(values)) $(k).textContent = v;
     $("worker-status").textContent = m.worker.alive ? m.state.charAt(0).toUpperCase() + m.state.slice(1) : "Offline";
     $("status-dot").className = m.state === "running" && m.worker.alive ? "running" : "";
-    $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)}`;
+    $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)} · Contact budget: ${m.customer_contact_seconds || 5}s`;
+    if (m.scheduler?.provider === "neon-functions") $("hosting").textContent = `${m.hosting} Cloud scheduler: ${m.scheduler.status}; last check ${date(m.scheduler.last_check)}.`;
     $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
     $("registry-status").replaceChildren();
     for (const source of m.sources) { const row = document.createElement("div"); row.className = "registry-row"; const name = document.createElement("span"); name.textContent = source.url; const status = document.createElement("b"); status.textContent = `${source.status} · ${date(source.last_at)}`; row.append(name, status); $("registry-status").append(row); }

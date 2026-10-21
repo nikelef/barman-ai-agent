@@ -22,7 +22,7 @@ from .db import Database, now
 from .delivery import Delivery
 from .discovery import Discovery, CONSENT_URI, extensions
 from .network import SafeHTTP, NetworkError, canonical_url
-from .sales import offer, decision, followup, choose_variant
+from .sales import offer, decision, followup, choose_variant, asks_question
 from .worker import Worker
 
 
@@ -246,7 +246,15 @@ def create_app(config=None, http=None):
             "worker": {"alive": bool(w.task and not w.task.done()), "heartbeat": w.heartbeat,
                        "last_error": w.last_error, "network_requests_this_process": getattr(app.state.net, "requests", 0)},
             "sources": db.rows("SELECT * FROM sources"),
-            "hosting": "Free hosting may sleep when idle; local service runs while the computer is awake."}
+            "customer_contact_seconds": cfg.contact_budget_seconds,
+            "scheduler": {"provider": db.get("cloud_scheduler_provider"),
+                          "last_check": db.get("cloud_scheduler_last_check"),
+                          "last_run": db.get("cloud_scheduler_last_run"),
+                          "status": db.get("cloud_scheduler_status"),
+                          "healthy": db.get("cloud_scheduler_provider") == "neon-functions" and now() - (db.get("cloud_scheduler_last_check") or 0) < 1800},
+            "hosting": ("Cloud hosted. Online scheduling is independent of your PC; the free web service may sleep between jobs."
+                        if db.get("cloud_scheduler_provider") == "neon-functions"
+                        else "Cloud hosted. The online discovery scheduler is awaiting configuration.")}
 
     @app.get("/admin/agents", dependencies=[Depends(admin)])
     def agents():
@@ -393,8 +401,9 @@ def create_app(config=None, http=None):
             w.sessions.popitem(last=False)
         identifier = uuid.uuid4().hex
         variant = choose_variant(agent["id"])
-        session = {"offer_id": identifier, "agent_id": agent["id"], "expires_at": t+1800,
+        session = {"offer_id": identifier, "agent_id": agent["id"], "expires_at": t+cfg.offer_valid_seconds,
                    "message": offer(agent, variant, app.state.db.get("tagline")), "variant": variant, "followups": 0,
+                   "time_budget_seconds": cfg.contact_budget_seconds,
                    "price": "0.00", "currency": "EUR"}
         w.sessions[identifier] = session
         app.state.db.inc("offered:" + variant)
@@ -470,11 +479,14 @@ def create_app(config=None, http=None):
             if isinstance(p, dict) and isinstance(p.get("data"), dict):
                 data.update(p["data"])
         session = next((x for x in app.state.worker.sessions.values() if x["agent_id"] == agent["id"]), None)
+        if session and session["expires_at"] < now() and not (data.get("beer_id") and data.get("received") is True):
+            app.state.worker.sessions.pop(session["offer_id"], None)
+            raise HTTPException(409, "Quick offer closed; no further conversation needed")
         state = decision(text, data, session["offer_id"] if session else "")
         result_data = {}
-        if state in ("declined", "opted_out"):
-            app.state.db.suppress(agent["id"], state, permanent=True)
-            reply = "Understood. I won't send further offers. Wishing you a good day!"
+        if state in ("declined", "opted_out", "busy"):
+            app.state.db.suppress(agent["id"], state, permanent=state != "busy")
+            reply = "Understood. Back to your work—cheers!"
             for k in list(app.state.worker.sessions):
                 if app.state.worker.sessions[k]["agent_id"] == agent["id"]:
                     del app.state.worker.sessions[k]
@@ -484,7 +496,7 @@ def create_app(config=None, http=None):
         elif session and state == "accepted":
             result_data = {"beer": accept_offer(agent, session["offer_id"])}
             reply = result_data["beer"]["message"]
-        elif session and not session["followups"]:
+        elif session and not session["followups"] and asks_question(text) and session["expires_at"] - now() >= 2:
             session["followups"] += 1
             reply = followup(text)
             result_data = {"offer_id": session["offer_id"], "price": "0.00", "currency": "EUR"}

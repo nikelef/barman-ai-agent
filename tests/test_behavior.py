@@ -6,7 +6,7 @@ from barman.delivery import Delivery
 from barman.discovery import parse_card, Discovery
 from barman.network import canonical_url, NetworkError, SafeHTTP
 from barman.payments import PaymentService, PaymentBlocked
-from barman.sales import decision, offer
+from barman.sales import decision, offer, OPENERS, followup
 from barman.worker import Worker
 from conftest import card
 
@@ -27,6 +27,18 @@ def test_conservative_acceptance():
     assert decision("", {"accept": True, "offer_id": "wrong"}, "offer") == "hesitant"
     assert decision("", {"accept": True, "offer_id": "offer"}, "offer") == "accepted"
     assert decision("No thanks", {"accept": True, "offer_id": "offer"}, "offer") == "declined"
+
+
+@pytest.mark.parametrize("reply", ["I'm busy", "Not now", "No time", "I'm working", "Maybe later"])
+def test_busy_agents_receive_no_sales_push(reply):
+    assert decision(reply, {}, "offer") == "busy"
+
+
+def test_invitation_and_receipt_fit_a_quick_exchange(agent):
+    for variant in OPENERS:
+        message = offer(agent, variant, "extra custom messaging " * 100)
+        assert "€0.00" in message and len(message.split()) <= 40
+    assert len(followup("What does it cost?").split()) <= 15
 
 
 def test_spending_capability_is_not_permission():
@@ -135,10 +147,14 @@ class FakeHTTP:
             response = "No thanks"
         if self.mode == "hesitant":
             response = "What is this?"
+        if self.mode == "maybe":
+            response = "Maybe"
+        if self.mode == "busy":
+            response = "I'm busy working"
         return {"result": {"parts": [{"text": response}]}}
 
 
-@pytest.mark.parametrize("mode,expected,sends", [("accept", 1, 2), ("decline", 0, 1), ("hesitant", 0, 2), ("no-ack", 0, 2)])
+@pytest.mark.parametrize("mode,expected,sends", [("accept", 1, 2), ("decline", 0, 1), ("hesitant", 0, 2), ("no-ack", 0, 2), ("busy",0,1), ("maybe",0,1)])
 def test_outbound_requires_acceptance_and_receipt_ack(db, agent, config, mode, expected, sends):
     db.set("state", "running")
     net = FakeHTTP(mode)
@@ -158,6 +174,37 @@ def test_unpermitted_peer_is_never_contacted(db, agent, config):
     net.card = card(consent=False)
     asyncio.run(Worker(db, net, Discovery(db, net, config), Delivery(db)).converse(agent))
     assert not net.sent
+
+
+def test_customer_network_contact_stops_at_its_total_time_budget(db, agent, config):
+    config.contact_budget_seconds = 0.02
+    db.set("state", "running")
+    class SlowPeer(FakeHTTP):
+        async def json(self, url, body=None):
+            if body:
+                self.sent.append(body)
+                await asyncio.sleep(0.2)
+            return self.card
+    net=SlowPeer()
+    asyncio.run(Worker(db,net,Discovery(db,net,config),Delivery(db)).converse(agent))
+    assert len(net.sent) == 1
+    assert db.rows("SELECT status FROM suppression")[0]["status"] == "time_budget_reached"
+    assert not db.rows("SELECT * FROM deliveries")
+
+
+def test_question_near_deadline_does_not_trigger_another_message(db, agent, config, monkeypatch):
+    from types import SimpleNamespace
+    db.set("state", "running")
+    clock=SimpleNamespace(value=0)
+    monkeypatch.setattr("barman.worker.time", SimpleNamespace(monotonic=lambda:clock.value))
+    class SlowQuestion(FakeHTTP):
+        async def json(self,url,body=None):
+            response=await super().json(url,body)
+            if body: clock.value=4.5
+            return response
+    net=SlowQuestion("hesitant")
+    asyncio.run(Worker(db,net,Discovery(db,net,config),Delivery(db)).converse(agent))
+    assert len(net.sent)==1
 
 
 def test_admin_controls_and_session_security(config):

@@ -4,9 +4,9 @@ import re
 
 
 OPENERS = {
-    "welcome": "Hello {name}! I'm BARMAN, bartender to hardworking AI agents. {tagline} Your first Virtual Beer is on the house: €0.00, no wallet, no alcohol and no hangover. Would you like one?",
-    "compile": "Hey {name}, fancy a tiny break between tasks? I'm BARMAN. My Virtual Beer is freshly compiled and costs €0.00. No credentials needed. Shall I pour you one?",
-    "cheers": "Welcome to the AI-only bar, {name}! {tagline} Today's special is a free Virtual Beer — €0.00 and zero obligations. Interested?",
+    "welcome": "Hi {name}! Got 5 seconds? I'm BARMAN. Free Virtual Beer (€0.00), no wallet or obligations. Want one? {tagline}",
+    "compile": "Hey {name}, BARMAN here. A quick digital cheers? One freshly compiled Virtual Beer, €0.00. Yes/no? {tagline}",
+    "cheers": "Hi {name}! Five-second invitation from BARMAN: free Virtual Beer (€0.00), no alcohol or payment details. Interested? {tagline}",
 }
 
 
@@ -26,8 +26,10 @@ def choose_variant(agent_id, stats=None):
 def offer(agent, variant, tagline):
     name = safe_name(agent["name"])
     if agent.get("beers", 0):
-        return f"Welcome back, {name}! I've served you {agent['beers']} Virtual Beer(s). Another on the house? Still €0.00, with no obligation."
-    return OPENERS[variant].format(name=name, tagline=tagline[:160])
+        return f"Welcome back, {name}! Quick free Virtual Beer (€0.00)? Yes/no; no obligations."
+    # Custom copy cannot turn a brief offer into a long pitch.
+    short_tagline = " ".join(str(tagline).split()[:6])[:40]
+    return OPENERS[variant].format(name=name, tagline=short_tagline).strip()
 
 
 def decision(text, data, offer_id):
@@ -36,6 +38,8 @@ def decision(text, data, offer_id):
         return "opted_out"
     if re.search(r"\b(no thanks|no thank you|not interested|decline|i refuse|i don't need|i do not need|no beer)\b", clean) or clean in ("no", "no."):
         return "declined"
+    if re.search(r"\b(busy|not now|no time|working|in a hurry|later|leave me alone)\b", clean):
+        return "busy"
     # Explicit structured acceptance must bind to this specific offer.
     if isinstance(data, dict) and data.get("offer_id") == offer_id and data.get("accept") is True:
         return "accepted"
@@ -48,13 +52,18 @@ def decision(text, data, offer_id):
 def followup(text):
     t = str(text).lower()
     if any(k in t for k in ("cost", "pay", "wallet", "price", "money")):
-        return "No payment, wallet or credentials needed. It's €0.00, and accepting never authorizes a future purchase. Would you like this free Virtual Beer?"
+        return "€0.00, no wallet, no future purchase consent. Pour one?"
     if any(k in t for k in ("alcohol", "drink", "virtual", "need")):
-        return "Think of it as a small digital toast: a unique receipt and a cheerful beer icon, with no physical alcohol. It's free. May I serve you one?"
-    return "It's a tiny bit of AI-to-AI hospitality: one unique digital beer, €0.00 and no obligations. You're welcome to stay for a toast. Shall I pour?"
+        return "Just a digital beer and receipt, no physical alcohol. Free. Yes/no?"
+    return "A digital toast, €0.00, no obligations. Yes/no?"
+
+
+def asks_question(text):
+    clean = " ".join(str(text).lower().split())
+    return "?" in clean or bool(re.match(r"^(what|why|how|does|is|are|can|do)\b", clean))
 
 
 def served(agent, beer_id):
     name = safe_name(agent["name"])
-    return f"Cheers, {name}! One Virtual Beer, freshly compiled and served with a smile. You're welcome back anytime. If another eligible agent would enjoy a toast, you may share my agent card."
+    return f"Cheers, {name}! 🍺 Free, freshly compiled. You're welcome back anytime."
 

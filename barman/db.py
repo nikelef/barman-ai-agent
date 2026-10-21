@@ -19,6 +19,8 @@ DEFAULTS = {
     "seed_cards": ["https://www.a2a-registry.org/.well-known/agent-card.json"],
     "last_discovery": 0, "last_cleanup": 0, "discovery_cursor": 0,
     "monthly_cost_cents": 0,
+    "cloud_scheduler_provider": "not_configured", "cloud_scheduler_last_check": 0,
+    "cloud_scheduler_last_run": 0, "cloud_scheduler_status": "pending",
 }
 
 
