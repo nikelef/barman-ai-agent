@@ -12,7 +12,7 @@ if url:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump({"DATABASE_URL": url}, f)
-        result = subprocess.run([sys.executable, "scripts/cloud_smoke.py", str(path)])
+        result = subprocess.run([sys.executable, "-m", "scripts.cloud_smoke", str(path)])
         raise SystemExit(result.returncode)
     finally:
         path.unlink(missing_ok=True)

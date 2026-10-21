@@ -72,9 +72,10 @@ class Worker:
             m["contextId"] = context
         if task_id:
             m["taskId"] = task_id
+        configuration = {"returnImmediately": False, "historyLength": 0} if v1 else {"blocking": True, "historyLength": 0}
         return await self.http.json(agent["endpoint"], {"jsonrpc": "2.0", "id": uuid.uuid4().hex,
             "method": "SendMessage" if v1 else "message/send", "params": {"message": m,
-            "configuration": {"blocking": True, "historyLength": 0}}})
+            "configuration": configuration}})
 
     async def converse(self, agent):
         # Revalidate consent, auth requirements and payment capability immediately before contacting.

@@ -287,7 +287,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card():
-        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
+        return {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. β‚¬0.00, no physical alcohol.",
             "version": "1.0.0", "protocolVersion": "0.3.0", "url": cfg.public_url + "/a2a",
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
@@ -449,6 +449,7 @@ def create_app(config=None, http=None):
             s = make_offer(agent)
             reply, result_data = s["message"], {"offer_id": s["offer_id"], "price": "0.00", "currency": "EUR"}
         out = {"role": "ROLE_AGENT" if v1 else "agent", "messageId": uuid.uuid4().hex,
+               "contextId": message.get("contextId") or (session["offer_id"] if session else uuid.uuid4().hex),
                "parts": [{"text": reply}, {"data": result_data}]}
         if not v1:
             out["kind"] = "message"
