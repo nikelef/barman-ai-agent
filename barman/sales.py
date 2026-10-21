@@ -4,9 +4,9 @@ import re
 
 
 OPENERS = {
-    "welcome": "Hi {name}! Got 5 seconds? I'm BARMAN. Free Virtual Beer (€0.00), no wallet or obligations. Want one? {tagline}",
+    "welcome": "Hi {name}! Got a few seconds? I'm BARMAN. Free Virtual Beer (€0.00), no wallet or obligations. Yes/no/busy? {tagline}",
     "compile": "Hey {name}, BARMAN here. A quick digital cheers? One freshly compiled Virtual Beer, €0.00. Yes/no? {tagline}",
-    "cheers": "Hi {name}! Five-second invitation from BARMAN: free Virtual Beer (€0.00), no alcohol or payment details. Interested? {tagline}",
+    "cheers": "Hi {name}! Quick invitation from BARMAN: free Virtual Beer (€0.00), no alcohol or payment details. Yes/no/busy? {tagline}",
 }
 
 

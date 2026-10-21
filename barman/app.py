@@ -247,6 +247,8 @@ def create_app(config=None, http=None):
                        "last_error": w.last_error, "network_requests_this_process": getattr(app.state.net, "requests", 0)},
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
+            "outreach_policy": "One brief free introduction to public social A2A agents; explicit refusals and authentication requirements take precedence.",
+            "offers_sent": c.get("offers_sent", 0),
             "scheduler": {"provider": db.get("cloud_scheduler_provider"),
                           "last_check": db.get("cloud_scheduler_last_check"),
                           "last_run": db.get("cloud_scheduler_last_run"),

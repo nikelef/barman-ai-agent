@@ -10,8 +10,8 @@ class Config:
     admin_token: str = field(default_factory=lambda: os.getenv("BARMAN_ADMIN_TOKEN", ""))
     autostart: bool = field(default_factory=lambda: os.getenv("BARMAN_AUTOSTART", "true").lower() == "true")
     network_timeout: float = 12.0
-    contact_budget_seconds: float = 5.0
-    offer_valid_seconds: int = 5
+    contact_budget_seconds: float = 10.0
+    offer_valid_seconds: int = 10
     response_limit: int = 1_048_576
     monthly_budget_cents: int = 0
     # No provider credentials are needed or read in free mode.

@@ -7,6 +7,7 @@ import uuid
 from .db import now
 from .network import NetworkError
 from .sales import offer, followup, decision, choose_variant, asks_question
+from .outreach import POLICY_VERSION
 
 log = logging.getLogger("barman")
 
@@ -15,13 +16,21 @@ def unpack(response):
     if not isinstance(response, dict) or response.get("error"):
         raise NetworkError("peer_protocol_error")
     result = response.get("result", {})
+    if not isinstance(result, dict):
+        raise NetworkError("peer_protocol_error")
     # A2A 1.0 SendMessageResponse wraps its result in message/task.
     result = result.get("message", result.get("task", result))
-    if result.get("status", {}).get("state", "").upper() in ("FAILED", "REJECTED", "CANCELED", "AUTH_REQUIRED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"):
+    if not isinstance(result, dict) or not isinstance(result.get("status", {}), dict):
+        raise NetworkError("peer_protocol_error")
+    if str(result.get("status", {}).get("state", "")).upper() in ("FAILED", "REJECTED", "CANCELED", "AUTH_REQUIRED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"):
         raise NetworkError("peer_task_failed")
     parts = result.get("parts", []) or result.get("status", {}).get("message", {}).get("parts", [])
+    if not isinstance(parts, list):
+        raise NetworkError("peer_protocol_error")
     texts, data = [], {}
     for part in parts:
+        if not isinstance(part, dict):
+            raise NetworkError("peer_protocol_error")
         if isinstance(part.get("text"), str):
             texts.append(part["text"][:2000])
         if isinstance(part.get("data"), dict):
@@ -115,11 +124,14 @@ class Worker:
             self.db.inc("contact_failures")
 
     async def exchange(self, agent, variant, offer_id, deadline):
-        text, data, context, task = unpack(await self.send(agent, offer(agent, variant, self.db.get("tagline")),
+        response = await self.send(agent, offer(agent, variant, self.db.get("tagline")),
             {"offer_id": offer_id, "product": "Virtual Beer", "price": "0.00", "currency": "EUR",
              "acceptance": {"offer_id": offer_id, "accept": True}, "no_payment_required": True,
              "time_budget_seconds": self.discovery.config.contact_budget_seconds,
-             "reply_if_idle": True, "do_not_interrupt_work": True}))
+             "sender_card_url": self.discovery.config.public_url + "/.well-known/agent-card.json",
+             "reply_if_idle": True, "do_not_interrupt_work": True})
+        text, data, context, task = unpack(response)
+        self.db.inc("offers_sent")
         state = decision(text, data, offer_id)
         if state == "hesitant" and asks_question(text) and deadline - time.monotonic() >= 2:
             text, data, context2, task2 = unpack(await self.send(agent, followup(text),
@@ -160,7 +172,7 @@ class Worker:
                     self.db.set("state", "paused")
                     self.last_error = "storage_cap_reached"
                     return
-            if now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
+            if self.db.get("outreach_policy_version") != POLICY_VERSION or now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
                 await self.discovery.cycle()
             self.heartbeat = now()
             for agent in self.db.rows("""SELECT * FROM agents WHERE permitted=1 AND next_contact<=:t

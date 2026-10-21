@@ -200,7 +200,7 @@ def test_question_near_deadline_does_not_trigger_another_message(db, agent, conf
     class SlowQuestion(FakeHTTP):
         async def json(self,url,body=None):
             response=await super().json(url,body)
-            if body: clock.value=4.5
+            if body: clock.value=config.contact_budget_seconds-0.5
             return response
     net=SlowQuestion("hesitant")
     asyncio.run(Worker(db,net,Discovery(db,net,config),Delivery(db)).converse(agent))

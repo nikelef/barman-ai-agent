@@ -3,6 +3,7 @@ from urllib.parse import urlsplit, urlencode, urlunsplit, parse_qsl
 from sqlalchemy import text
 from .db import now
 from .network import canonical_url, NetworkError
+from .outreach import introduction_allowed, POLICY_VERSION
 
 CONSENT_URI = "urn:barman:free-hospitality:1"
 
@@ -18,7 +19,7 @@ def extensions(card):
 def parse_card(card, card_url):
     if not isinstance(card, dict) or not isinstance(card.get("name"), str) or not card.get("skills"):
         raise NetworkError("not_an_agent_card")
-    protocol = "0.3"
+    protocol = "unsupported"
     endpoint = None
     for interface in card.get("supportedInterfaces", []):
         if interface.get("protocolBinding", "").upper() in ("JSONRPC", "JSON-RPC"):
@@ -29,25 +30,27 @@ def parse_card(card, card_url):
                 break
     if not endpoint:
         endpoint = card.get("url")
-        protocol = str(card.get("protocolVersion", "0.3"))
+        version = str(card.get("protocolVersion", ""))
+        transport = str(card.get("preferredTransport", "JSONRPC")).upper()
+        # A card is not proof that a website or MCP URL implements A2A messaging.
+        if version.startswith(("1.", "0.3", "0.2")) and transport in ("JSONRPC", "JSON-RPC") and endpoint and "/mcp" not in urlsplit(endpoint).path:
+            protocol = version
     if not endpoint:
         raise NetworkError("unsupported_transport")
     endpoint = canonical_url(endpoint)
     # A third-party directory cannot grant communication permission on behalf of a peer.
     if urlsplit(endpoint).hostname != urlsplit(card_url).hostname:
         raise NetworkError("card_endpoint_origin_mismatch")
-    consent = extensions(card)
     paid = card.get("payment", {})
     for ext in card.get("capabilities", {}).get("extensions", []):
         p = ext.get("params", {}).get("payment") if isinstance(ext, dict) else None
         if isinstance(p, dict):
             paid = p
     capable = isinstance(paid, dict) and paid.get("direction") in ("outbound", "both") and bool(paid.get("protocols") or paid.get("rails"))
-    security = card.get("security") or card.get("securityRequirements")
     return {"id": hashlib.sha256(endpoint.encode()).hexdigest(), "name": card["name"][:100],
             "card_url": canonical_url(card_url), "endpoint": endpoint, "protocol": protocol,
             "category": "B" if capable else "C", "payment_capable": int(capable),
-            "permitted": int(consent.get("allow_free_beer_offers") is True and not security),
+            "permitted": int(introduction_allowed(card, protocol != "unsupported")),
             "verified_at": now(), "authorization_status": "unverified"}
 
 
@@ -89,6 +92,9 @@ class Discovery:
         verified = 0
         urls = list(self.db.get("seed_cards"))
         cursor = self.db.get("discovery_cursor")
+        requalify = self.db.get("outreach_policy_version") != POLICY_VERSION
+        if requalify:
+            urls.extend(row["card_url"] for row in self.db.rows("SELECT card_url FROM agents ORDER BY payment_capable DESC LIMIT 50"))
         for source in self.db.get("sources")[:8]:
             status = "ok"
             found = 0
@@ -98,7 +104,7 @@ class Discovery:
                 # The registry supports payment_direction; prioritize agents that can send funds.
                 p = urlsplit(source)
                 query = dict(parse_qsl(p.query))
-                prioritizing = cursor % 2 == 0
+                prioritizing = cursor % 2 == 0 and not query.get("category")
                 if prioritizing:
                     query["payment_direction"] = "outbound"
                 source_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(query), ""))
@@ -133,7 +139,7 @@ class Discovery:
                 break
             try:
                 existing = self.db.rows("SELECT verified_at FROM agents WHERE card_url=:url", {"url": url})
-                if existing and existing[0]["verified_at"] > now() - 86400:
+                if not requalify and existing and existing[0]["verified_at"] > now() - 86400:
                     continue
                 if await self.verify(url, "public registry"):
                     verified += 1
@@ -141,6 +147,7 @@ class Discovery:
                 # Failed conversations and remote payloads are not persisted.
                 self.db.inc("card_verification_failures")
         self.db.set("discovery_cursor", cursor + 1)
+        self.db.set("outreach_policy_version", POLICY_VERSION)
         self.db.set("last_discovery", now())
         self.db.inc("discovery_cycles")
         return verified
