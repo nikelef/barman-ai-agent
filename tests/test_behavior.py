@@ -224,7 +224,7 @@ def test_admin_controls_and_session_security(config):
         for action, state in [("start", "running"), ("pause", "paused"), ("resume", "running"), ("stop", "stopped")]:
             assert client.post("/admin/control", headers=h, json={"action": action}).json()["state"] == state
         assert client.post("/admin/paid-mode", headers=h).status_code == 409
-        assert client.patch("/admin/settings", headers=h, json={"contacts_per_day": 101}).status_code == 422
+        assert client.patch("/admin/settings", headers=h, json={"contacts_per_day": 10001}).status_code == 422
         assert client.patch("/admin/settings", headers=h, json={"sources": ["https://localhost/admin"]}).status_code == 422
         assert client.post("/admin/login", json={"token": config.admin_token}, headers={"Origin": "https://attacker.example"}).status_code == 403
         assert client.post("/admin/login", json={"token": config.admin_token}, headers={"Origin": config.public_url}).status_code == 200

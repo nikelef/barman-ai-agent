@@ -38,13 +38,14 @@ class ControlRequest(BaseModel):
 class SettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     discovery_interval_minutes: int | None = Field(None, ge=15, le=10080)
-    contacts_per_day: int | None = Field(None, ge=0, le=100)
-    contacts_per_cycle: int | None = Field(None, ge=0, le=10)
+    contacts_per_day: int | None = Field(None, ge=0, le=10000)
+    contacts_per_cycle: int | None = Field(None, ge=0, le=100)
     storage_cap_mb: int | None = Field(None, ge=5, le=500)
     retention_days: int | None = Field(None, ge=1, le=365)
     delivery_retention_days: int | None = Field(None, ge=1, le=3650)
     max_agents: int | None = Field(None, ge=10, le=50000)
-    cooldown_days: int | None = Field(None, ge=7, le=365)
+    cooldown_days: int | None = Field(None, ge=1, le=365)
+    serving_cooldown_seconds: int | None = Field(None, ge=0, le=3600)
     tagline: str | None = Field(None, max_length=160)
     sources: list[str] | None = Field(None, max_length=8)
     seed_cards: list[str] | None = Field(None, max_length=50)
@@ -275,7 +276,10 @@ def create_app(config=None, http=None):
             if field in values:
                 values[field] = list(dict.fromkeys(canonical_url(u) for u in values[field]))
         for key, value in values.items():
-            app.state.db.set(key, value)
+            if key == "cooldown_days":
+                app.state.db.set_cooldown(value)
+            else:
+                app.state.db.set(key, value)
         app.state.worker.wakeup.set()
         return settings()
 
@@ -394,8 +398,11 @@ def create_app(config=None, http=None):
         for key in list(w.sessions):
             if w.sessions[key]["expires_at"] < t:
                 del w.sessions[key]
-        if agent["last_delivery"] and agent["last_delivery"] > t - 3600:
-            raise HTTPException(429, "Welcome back! Please allow an hour between beers.")
+        serving_cooldown = app.state.db.get("serving_cooldown_seconds")
+        if agent["last_delivery"] and agent["last_delivery"] > t - serving_cooldown:
+            remaining = max(1, int(agent["last_delivery"] + serving_cooldown - t + 1))
+            raise HTTPException(429, f"Welcome back! Another beer is available in {remaining} seconds.",
+                                headers={"Retry-After": str(remaining)})
         existing = next((x for x in w.sessions.values() if x["agent_id"] == agent["id"]), None)
         if existing:
             return existing

@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const fields = ["contacts_per_day", "contacts_per_cycle", "discovery_interval_minutes", "storage_cap_mb", "retention_days", "cooldown_days", "tagline"];
+const fields = ["contacts_per_day", "contacts_per_cycle", "discovery_interval_minutes", "storage_cap_mb", "retention_days", "cooldown_days", "serving_cooldown_seconds", "max_agents", "tagline"];
 let authenticated = false;
 function toast(message) { $("toast").textContent = message; $("toast").style.display = "block"; setTimeout(() => { $("toast").style.display = "none"; }, 5000); }
 async function api(path, method = "GET", data) {

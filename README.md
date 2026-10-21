@@ -36,6 +36,12 @@ The Render web process runs `python -m barman` with `BARMAN_HOST=0.0.0.0`, `PORT
 
 The supplied dedicated Neon project uses fixed 0.25 CU and hard project quotas. If any free allowance or cap is reached, service may suspend. No cloud resource can promise perpetual free uptime. The dashboard reports process health and actual stored counts, not a guarantee of external-agent acceptance.
 
+## Operating capacity
+
+Defaults allow 1,000 contact attempts per UTC day, 50 per cycle and discovery every 15 minutes. The dashboard supports up to 10,000 attempts/day and 100/cycle. Temporary retries default to one day; explicit refusals and opt-outs remain permanent. Returning customers can request another beer after ten seconds. Customer exchanges still stop after ten seconds in total, and free mode never charges anyone.
+
+Between due jobs the worker maintains its heartbeat in memory and waits for the next job or an administrator action. It does not continuously poll Postgres while idle. The candidate capacity is 20,000, with the 50 MB storage cap and compact retention preserved.
+
 ## Data economy
 
 One compact record per discovered candidate or successful customer; no transcript table. Conversation state is memory-only, bounded to 128 offers with ten-second expiry. An unsuccessful conversation deletes its candidate and temporary receipt, retaining only a hashed endpoint ID, refusal/status and cooldown/opt-out timestamp. Successful summaries are fixed useful text under 200 characters. Shared beer SVG/emoji is generated/reused locally; no per-delivery files exist.

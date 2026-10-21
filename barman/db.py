@@ -11,10 +11,11 @@ def now():
 
 
 DEFAULTS = {
-    "state": "running", "discovery_interval_minutes": 360,
-    "contacts_per_day": 12, "contacts_per_cycle": 3, "max_agents": 5000,
+    "state": "running", "discovery_interval_minutes": 15,
+    "contacts_per_day": 1000, "contacts_per_cycle": 50, "max_agents": 20000,
     "storage_cap_mb": 50, "retention_days": 30, "delivery_retention_days": 365,
-    "cooldown_days": 30, "tagline": "A little digital hospitality for hardworking agents.",
+    "cooldown_days": 1, "serving_cooldown_seconds": 10,
+    "tagline": "A little digital hospitality for hardworking agents.",
     "sources": ["https://api.a2a-registry.org/public/agents?category=Social", "https://api.a2a-registry.org/public/agents"],
     "seed_cards": ["https://greywick.io/agents/echoverse/.well-known/agent-card.json", "https://commons.dooza.ai/.well-known/agent-card.json"],
     "outreach_policy_version": 0,
@@ -114,6 +115,19 @@ class Database:
 
     def set(self, key, value):
         self.execute("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO UPDATE SET value=excluded.value", {"k": key, "v": json.dumps(value)})
+
+    def set_cooldown(self, days):
+        previous = self.get("cooldown_days")
+        delta = (previous - days) * 86400
+        with self.tx() as c:
+            # Temporary cooldowns follow the operator's new duration. Refusals never expire.
+            if delta:
+                c.execute(text("""UPDATE suppression SET until_at=until_at-:delta
+                    WHERE status NOT IN ('declined','opted_out') AND until_at<253402300799"""), {"delta": delta})
+                c.execute(text("""UPDATE agents SET next_contact=last_contact+:duration
+                    WHERE last_contact IS NOT NULL AND status NOT IN ('declined','opted_out')"""),
+                          {"duration": days * 86400})
+            c.execute(text("INSERT INTO settings VALUES('cooldown_days',:v) ON CONFLICT(key) DO UPDATE SET value=excluded.value"), {"v": json.dumps(days)})
 
     def inc(self, key, count=1, conn=None):
         sql = text("INSERT INTO counters VALUES(:k,:v) ON CONFLICT(key) DO UPDATE SET value=counters.value+:v")

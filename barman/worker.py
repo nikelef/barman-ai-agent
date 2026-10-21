@@ -94,6 +94,7 @@ class Worker:
             return
         agent = fresh
         if not await self.http.robots_allowed(agent["endpoint"]):
+            self.db.suppress(agent["id"], "robots_disallowed")
             return
         day = "daily:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
         count = self.db.rows("SELECT value FROM counters WHERE key=:k", {"k": day})
@@ -164,7 +165,7 @@ class Worker:
             if self.db.get("state") != "running":
                 return
             if not self.db.lease(self.holder):
-                return
+                return False
             storage = self.db.storage()
             if storage["data_bytes"] >= storage["cap_bytes"] or storage["available_bytes"] < 20*1024*1024:
                 self.db.cleanup()
@@ -175,10 +176,14 @@ class Worker:
             if self.db.get("outreach_policy_version") != POLICY_VERSION or now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
                 await self.discovery.cycle()
             self.heartbeat = now()
+            # Enforce the global daily ceiling before fetching more peers' cards.
+            day = "daily:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            counts = self.db.rows("SELECT value FROM counters WHERE key=:k", {"k": day})
+            remaining = max(0, self.db.get("contacts_per_day") - (counts[0]["value"] if counts else 0))
             for agent in self.db.rows("""SELECT * FROM agents WHERE permitted=1 AND next_contact<=:t
                 AND status NOT IN ('declined','opted_out')
                 ORDER BY CASE category WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,last_contact
-                LIMIT :n""", {"t": now(), "n": self.db.get("contacts_per_cycle")}):
+                LIMIT :n""", {"t": now(), "n": min(self.db.get("contacts_per_cycle"), remaining)}):
                 if self.db.get("state") != "running":
                     break
                 await self.converse(agent)
@@ -187,19 +192,47 @@ class Worker:
                 self.db.cleanup()
             self.last_error = None
 
+    def next_delay(self):
+        if self.db.get("state") != "running":
+            return 3600
+        t = now()
+        delay = max(30, self.db.get("last_discovery") + self.db.get("discovery_interval_minutes") * 60 - t)
+        day = "daily:" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        counts = self.db.rows("SELECT value FROM counters WHERE key=:k", {"k": day})
+        if self.db.get("contacts_per_cycle") > 0 and (counts[0]["value"] if counts else 0) < self.db.get("contacts_per_day"):
+            pending = self.db.rows("""SELECT min(next_contact) AS earliest FROM agents
+                WHERE permitted=1 AND status NOT IN ('declined','opted_out')""")[0]["earliest"]
+            if pending is not None:
+                delay = min(delay, max(30, pending - t))
+        else:
+            delay = min(delay, (int(t) // 86400 + 1) * 86400 - t)
+        return max(1, min(delay, 3600))
+
+    async def idle(self, delay):
+        # Keep a process heartbeat in memory. No SQL polling holds free Postgres awake.
+        deadline = time.monotonic() + delay
+        while not self.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self.wakeup.wait(), timeout=min(30, remaining))
+                self.wakeup.clear()
+                return
+            except TimeoutError:
+                self.heartbeat = now()
+
     async def run(self):
         while not self.stop_event.is_set():
+            delay = 30
             try:
-                await self.cycle()
+                leased = await self.cycle()
+                delay = 30 if leased is False else self.next_delay()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.last_error = type(e).__name__
                 log.warning("Worker cycle recovered from %s", type(e).__name__)
             self.heartbeat = now()
-            try:
-                await asyncio.wait_for(self.wakeup.wait(), timeout=30)
-            except TimeoutError:
-                pass
-            self.wakeup.clear()
+            await self.idle(delay)
 
