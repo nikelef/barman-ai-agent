@@ -106,18 +106,23 @@ invoicing API so an agent can complete this zero-only flow without a browser.
 ## Live payouts and Revolut
 
 The administrator dashboard separately displays the designated live account,
-active sandbox API ID/name, live payment capability and Revolut verification.
+active sandbox API ID/name, live payment capability and Revolut connection.
 Sandbox flags never establish live payment or payout readiness. The sandbox
 credential returned HTTP 403 for live account context and payout-bank access;
 this leaves the live bank destination unverified.
 
 With a live credential, the service reads the account's default EUR external
-bank without modifying it. A Revolut bank name alone is not enough: the bank
-must have a verified/validated status and Stripe payouts must be enabled before
-the dashboard calls the destination verified. A saved bank with status `new`
-remains unverified. Missing permissions are displayed explicitly. Bank name and
-last four digits are restricted to authenticated administrator metrics, never
-the public catalog. No bank-change or payout-creation operation is implemented.
+bank without modifying it. It reports Revolut connected when that bank has a
+usable status and Stripe payouts are enabled. Stripe documents `new` as a
+normal external payout-bank status; customer-bank validation statuses generally
+do not apply to payout destinations. A connected bank is not proof of bank
+ownership verification or a completed payout. Failed bank statuses and disabled
+payouts cannot claim a working connection. See the
+[external bank account reference](https://docs.stripe.com/api/external_account_bank_accounts/object).
+Missing permissions are displayed explicitly. Bank name and last four digits
+are restricted to authenticated administrator metrics, never the public catalog.
+No bank-change or payout-creation operation is implemented. A zero-total invoice
+does not test a transfer to Revolut.
 
 An actual provider API test on 2026-10-22 confirmed a sandbox zero-total invoice
 as paid, with `livemode=false` and an operator QA identity. This proves the

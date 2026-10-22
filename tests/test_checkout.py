@@ -168,8 +168,9 @@ def test_sandbox_can_use_its_own_id_without_claiming_live_account_access(db, con
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('bank_status,expected', [('verified','revolut_verified'), ('new','revolut_saved_not_verified')])
-def test_revolut_status_requires_live_access_default_eur_bank_and_verified_status(db, config, bank_status, expected):
+@pytest.mark.parametrize('bank_status,connected', [('new', True), ('verified', True), ('validated', True),
+    ('errored', False), ('verification_failed', False), ('tokenized_account_number_deactivated', False)])
+def test_revolut_external_connection_distinguishes_new_from_failed_banks(db, config, bank_status, connected):
     async def run():
         provider = FixtureStripe()
         provider.account_flags = {'charges_enabled': True, 'payouts_enabled': True}
@@ -180,9 +181,30 @@ def test_revolut_status_requires_live_access_default_eur_bank_and_verified_statu
         service = StripeZeroCheckout(db, config, provider.client())
         await service.ensure_account()
         assert service.status()['live_payments_enabled'] is True
+        expected = 'revolut_connected' if connected else 'revolut_bank_requires_attention'
         assert service.metrics()['payout_destination']['status'] == expected
+        assert service.metrics()['payout_destination']['connected'] is connected
         assert service.metrics()['payout_destination']['verified'] is (bank_status == 'verified')
         assert 'last4' not in service.status()
+        assert all(method == 'GET' for method, _, _ in provider.calls)
+        await service.close()
+    asyncio.run(run())
+
+
+def test_revolut_bank_does_not_claim_connection_when_stripe_payouts_are_disabled(db, config):
+    async def run():
+        provider = FixtureStripe()
+        provider.account_flags = {'charges_enabled': True, 'payouts_enabled': False}
+        provider.banks = [{'bank_name': 'REVOLUT PAYMENTS UAB', 'currency': 'eur', 'last4': '1234',
+                           'default_for_currency': True, 'status': 'new'}]
+        configured(config)
+        config.stripe_mode, config.stripe_secret_key = 'live', 'sk_live_fixture'
+        service = StripeZeroCheckout(db, config, provider.client())
+        await service.ensure_account()
+        payout = service.metrics()['payout_destination']
+        assert payout['status'] == 'revolut_payouts_disabled'
+        assert payout['connected'] is False and payout['verified'] is False
+        assert service.status()['ready'] is True
         assert all(method == 'GET' for method, _, _ in provider.calls)
         await service.close()
     asyncio.run(run())

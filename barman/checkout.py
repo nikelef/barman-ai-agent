@@ -37,7 +37,7 @@ class StripeZeroCheckout:
         self.account_verified_at = 0
         self.last_error = ''
         self.account_snapshot = {}
-        self.payout_snapshot = {'status': 'live_account_access_required', 'verified': False,
+        self.payout_snapshot = {'status': 'live_account_access_required', 'connected': False, 'verified': False,
                                 'bank_name': None, 'last4': None, 'checked_at': None}
 
     @property
@@ -121,7 +121,7 @@ class StripeZeroCheckout:
 
     async def inspect_payout_destination(self):
         """Read-only live destination check; never configure a bank or create a payout."""
-        self.payout_snapshot = {'status': 'bank_destination_not_accessible', 'verified': False,
+        self.payout_snapshot = {'status': 'bank_destination_not_accessible', 'connected': False, 'verified': False,
                                 'bank_name': None, 'last4': None, 'checked_at': now()}
         try:
             banks = await self.api('GET', 'accounts/' + self.api_account_id + '/external_accounts?object=bank_account&limit=100')
@@ -135,10 +135,21 @@ class StripeZeroCheckout:
             self.payout_snapshot['status'] = 'no_default_eur_bank_found'
             return
         revolut = 'REVOLUT' in str(bank.get('bank_name', '')).upper()
-        usable = bank.get('status') in ('verified', 'validated') and self.account_snapshot.get('payouts_enabled') is True
+        # External payout accounts normally remain `new`; Stripe does not run
+        # the customer-bank validation flow on these accounts. Connection does
+        # not establish bank ownership verification or receipt of a payout.
+        usable = bank.get('status') in ('new', 'verified', 'validated')
+        enabled = self.account_snapshot.get('payouts_enabled') is True
+        connected = bool(revolut and usable and enabled)
+        status = ('revolut_connected' if connected else
+                  'revolut_payouts_disabled' if usable else
+                  'revolut_bank_requires_attention' if bank.get('status') in
+                  ('errored', 'verification_failed', 'tokenized_account_number_deactivated') else
+                  'revolut_saved_not_verified') if revolut else 'default_eur_bank_is_not_revolut'
         self.payout_snapshot.update(
-            status=('revolut_verified' if usable else 'revolut_saved_not_verified') if revolut else 'default_eur_bank_is_not_revolut',
-            verified=bool(revolut and usable), bank_name=bank.get('bank_name'), last4=bank.get('last4'),
+            status=status, connected=connected,
+            verified=bool(connected and bank.get('status') == 'verified'),
+            bank_name=bank.get('bank_name'), last4=bank.get('last4'),
             currency=bank.get('currency'), bank_status=bank.get('status'),
             stripe_payouts_enabled=self.account_snapshot.get('payouts_enabled'))
 
