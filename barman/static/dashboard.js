@@ -28,7 +28,13 @@ async function refresh(loadSettings = false) {
     $("checkout-sandbox").textContent = checkout.sandbox_zero_checkouts || 0;
     $("checkout-qa").textContent = checkout.qa_checkouts || 0;
     $("checkout-pending").textContent = checkout.pending_checkouts || 0;
-    $("checkout-status").textContent = `${checkout.merchant || "CeoAgentAI"} · Stripe ${checkout.mode || "test"} · ${(checkout.status || "not configured").replaceAll("_", " ")} · ${checkout.account_id || "account not configured"}`;
+    $("checkout-status").textContent = `${checkout.merchant || "CeoAgentAI"} · Stripe ${checkout.mode === "live" ? "live" : "sandbox"} · ${(checkout.status || "not configured").replaceAll("_", " ")} · ${checkout.account_name || checkout.api_account_id || "account not configured"}`;
+    $("stripe-live-status").textContent = checkout.live_payments_enabled ? "Enabled" : checkout.mode === "test" ? "Sandbox connected; live access still required" : "Not enabled";
+    $("stripe-account-binding").textContent = `Live account: ${checkout.account_id || "not configured"}${checkout.mode === "test" ? ` · Sandbox API: ${checkout.api_account_id || "not configured"}` : ""}`;
+    const payout = checkout.payout_destination || {};
+    const payoutLabels = { live_account_access_required: "Not verified — live Stripe access required", bank_destination_not_accessible: "Not verified — Stripe bank settings access required", no_default_eur_bank_found: "No default EUR payout bank found", revolut_verified: "Revolut destination verified by Stripe", revolut_saved_not_verified: "Revolut saved; verification is incomplete", default_eur_bank_is_not_revolut: "Default EUR bank is not Revolut" };
+    $("revolut-status").textContent = payoutLabels[payout.status] || "Not verified";
+    $("revolut-bank").textContent = payout.bank_name ? `${payout.bank_name}${payout.last4 ? ` · ending ${payout.last4}` : ""}` : "Live bank details unavailable in sandbox";
     $("recipient-acknowledged").textContent = m.delivery_evidence?.recipient_acknowledged || 0;
     $("platform-delivered").textContent = m.delivery_evidence?.platform_posted || 0;
     $("community-status").textContent = m.community?.configured ? `${m.community.status} · last checked ${date(m.community.last_poll)}` : "Not configured";

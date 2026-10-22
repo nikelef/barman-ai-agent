@@ -3,36 +3,44 @@
 The operator designated Stripe account `acct_1UTMvT4F8IsakVcY` on 2026-10-22:
 https://dashboard.stripe.com/acct_1UTMvT4F8IsakVcY/dashboard
 
-The pre-existing local credential inspected during setup was a **test** key
-resolving to a different account. It has not been copied into the deployment,
-used to create financial objects, or represented as access to the designated
-account. A dashboard URL grants no API authentication. No secrets or recovery
-codes belong in this repository or chat.
+The supplied **test** credential authenticates `acct_1UQssK40YZWUH9hR`, which
+Stripe explicitly names **ceoagentai sandbox**. This is sandbox access, not
+evidence that the operator has another business account. Its relationship to
+the designated live account cannot be independently inspected with this key.
+Keep the designated live account and sandbox API IDs separate. The sandbox key
+cannot verify the live Revolut payout bank. No secrets or recovery codes belong
+in this repository or chat.
 
 ## Activation
 
-Use the existing BARMAN Render service's secret environment. Set
-`STRIPE_SECRET_KEY` to a key for the designated account, then set these ordinary
-configuration variables:
+Use the existing BARMAN Render service's secret environment. For the available
+sandbox set `BARMAN_STRIPE_SANDBOX_SECRET_KEY` to its test credential and use:
 
 ```text
 BARMAN_STRIPE_ENABLED=true
 BARMAN_STRIPE_ACCOUNT_ID=acct_1UTMvT4F8IsakVcY
 BARMAN_STRIPE_MODE=test
+BARMAN_STRIPE_SANDBOX_ACCOUNT_ID=acct_1UQssK40YZWUH9hR
 ```
 
-Use `test` with a test key or `live` with a live key. Test and live credential
-prefixes must match the selected mode. The service independently retrieves
-`/v1/account` before writing anything; an account mismatch blocks checkout.
-Sandbox accounts may have their own account IDs: verify the intended sandbox
-explicitly instead of silently substituting it for the owner's account.
+For live activation, supply the designated account's live credential as
+`STRIPE_SECRET_KEY` and set `BARMAN_STRIPE_MODE=live`. Sandbox configuration
+never overwrites this live-key slot. The service independently retrieves
+`/v1/account` before writing anything. The active API account must match the
+separately configured sandbox ID in test mode or the designated live ID in live
+mode. A mismatch blocks checkout. The main account remains visible on the
+dashboard alongside the active sandbox ID. See Stripe's
+[sandbox documentation](https://docs.stripe.com/sandboxes).
 
 The key needs access to account retrieval, customer creation, invoice creation,
 invoice-item creation, invoice finalization and invoice retrieval. The code has
 no card, payment-method, charge, invoice-pay, email-send, subscription or
-positive-amount payment operation. Every invoice is `send_invoice` with
-`auto_advance=false` and zero-total validation before finalization; no email is
-requested or sent. A separate authenticated GET verifies the matching invoice's
+positive-amount payment operation. Invoices use `charge_automatically` with
+`auto_advance=false`, a newly created customer without a payment method, and
+strict zero-total validation before finalization. Stripe automatically marks
+the zero-total invoice paid without collecting a card or email. The previous
+`send_invoice` request was corrected because Stripe requires customer email for
+that collection method. A separate authenticated GET verifies the invoice's
 paid state, mode, customer, order metadata, product, EUR currency and zero values
 before completing the durable order. The legacy one-cent provider remains off.
 
@@ -94,6 +102,26 @@ Stripe documents zero-total invoices as paid after finalization in the
 The separate [no-cost Checkout guide](https://docs.stripe.com/payments/checkout/no-cost-orders)
 explains why zero orders do not prove funds moved. BARMAN uses the documented
 invoicing API so an agent can complete this zero-only flow without a browser.
+
+## Live payouts and Revolut
+
+The administrator dashboard separately displays the designated live account,
+active sandbox API ID/name, live payment capability and Revolut verification.
+Sandbox flags never establish live payment or payout readiness. The sandbox
+credential returned HTTP 403 for live account context and payout-bank access;
+this leaves the live bank destination unverified.
+
+With a live credential, the service reads the account's default EUR external
+bank without modifying it. A Revolut bank name alone is not enough: the bank
+must have a verified/validated status and Stripe payouts must be enabled before
+the dashboard calls the destination verified. A saved bank with status `new`
+remains unverified. Missing permissions are displayed explicitly. Bank name and
+last four digits are restricted to authenticated administrator metrics, never
+the public catalog. No bank-change or payout-creation operation is implemented.
+
+An actual provider API test on 2026-10-22 confirmed a sandbox zero-total invoice
+as paid, with `livemode=false` and an operator QA identity. This proves the
+provider integration, not a live customer purchase or Revolut payout.
 
 ## Acquisition
 

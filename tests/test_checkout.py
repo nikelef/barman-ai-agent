@@ -25,6 +25,9 @@ class FixtureStripe:
         self.poison = {}
         self.timeout_after_finalize = False
         self.seen_keys = {}
+        self.account_flags = {}
+        self.banks = []
+        self.bank_access_blocked = False
 
     def handle(self, request):
         assert request.url.host == 'api.stripe.com'
@@ -38,16 +41,20 @@ class FixtureStripe:
             if key in self.seen_keys:
                 return httpx.Response(200, json=self.seen_keys[key])
         if path == '/v1/account':
-            result = {'id': self.account_id}
+            result = {'id': self.account_id, **self.account_flags}
+        elif path.endswith('/external_accounts') and method == 'GET':
+            if self.bank_access_blocked:
+                return httpx.Response(403, json={'error': {'code': 'more_permissions_required'}})
+            result = {'object': 'list', 'data': self.banks, 'has_more': False}
         elif path == '/v1/customers':
             assert set(data) == {'name', 'metadata[barman_order_id]', 'metadata[merchant]', 'metadata[qa]'}
             result = {'id': 'cus_fixture'}
         elif path == '/v1/invoices':
-            assert data['collection_method'] == 'send_invoice' and data['auto_advance'] == 'false'
+            assert data['collection_method'] == 'charge_automatically' and data['auto_advance'] == 'false'
             assert data['pending_invoice_items_behavior'] == 'exclude'
             result = {'object': 'invoice', 'id': 'in_' + str(len(self.invoices)+1), 'status': 'draft',
                 'currency': 'eur', 'customer': data['customer'], 'livemode': False,
-                'collection_method': 'send_invoice', 'metadata': {'barman_order_id': data['metadata[barman_order_id]']},
+                'collection_method': 'charge_automatically', 'metadata': {'barman_order_id': data['metadata[barman_order_id]']},
                 'total': 0, 'subtotal': 0, 'amount_due': 0, 'amount_paid': 0, 'amount_remaining': 0,
                 'starting_balance': 0, 'paid': False, 'paid_out_of_band': False,
                 'lines': {'has_more': False, 'data': []}}
@@ -131,6 +138,82 @@ def test_wrong_stripe_account_prevents_all_provider_writes(db, config):
             await purchase(service)
         assert all(method == 'GET' for method, _, _ in provider.calls)
         assert service.status()['ready'] is False
+        assert not db.rows('SELECT * FROM checkout_orders')
+        await service.close()
+    asyncio.run(run())
+
+
+def test_sandbox_can_use_its_own_id_without_claiming_live_account_access(db, config):
+    async def run():
+        provider = FixtureStripe()
+        provider.account_id = 'acct_sandboxFixture'
+        provider.account_flags = {'settings': {'dashboard': {'display_name': 'ceoagentai sandbox'}},
+                                  'charges_enabled': True, 'payouts_enabled': True}
+        configured(config)
+        config.stripe_account_id = 'acct_liveFixture'
+        config.stripe_secret_key = 'sk_live_fixture'
+        config.stripe_sandbox_account_id = 'acct_sandboxFixture'
+        config.stripe_sandbox_secret_key = 'sk_test_fixture'
+        service = StripeZeroCheckout(db, config, provider.client())
+        receipt, _ = await purchase(service)
+        status = service.status()
+        assert service.active_key == 'sk_test_fixture'
+        assert status['account_id'] == 'acct_liveFixture' and status['api_account_id'] == 'acct_sandboxFixture'
+        assert status['account_name'] == 'ceoagentai sandbox' and status['ready']
+        assert status['live_payments_enabled'] is False and status['live_payouts_enabled'] is None
+        assert receipt['livemode'] is False and receipt['money_received_cents'] == 0
+        assert service.metrics()['payout_destination']['status'] == 'live_account_access_required'
+        assert 'payout_destination' not in status
+        await service.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('bank_status,expected', [('verified','revolut_verified'), ('new','revolut_saved_not_verified')])
+def test_revolut_status_requires_live_access_default_eur_bank_and_verified_status(db, config, bank_status, expected):
+    async def run():
+        provider = FixtureStripe()
+        provider.account_flags = {'charges_enabled': True, 'payouts_enabled': True}
+        provider.banks = [{'bank_name': 'REVOLUT BANK UAB', 'currency': 'eur', 'last4': '1234',
+                           'default_for_currency': True, 'status': bank_status}]
+        configured(config)
+        config.stripe_mode, config.stripe_secret_key = 'live', 'sk_live_fixture'
+        service = StripeZeroCheckout(db, config, provider.client())
+        await service.ensure_account()
+        assert service.status()['live_payments_enabled'] is True
+        assert service.metrics()['payout_destination']['status'] == expected
+        assert service.metrics()['payout_destination']['verified'] is (bank_status == 'verified')
+        assert 'last4' not in service.status()
+        assert all(method == 'GET' for method, _, _ in provider.calls)
+        await service.close()
+    asyncio.run(run())
+
+
+def test_live_bank_permission_failure_is_shown_as_unverified_not_connected(db, config):
+    async def run():
+        provider = FixtureStripe()
+        provider.account_flags = {'charges_enabled': True, 'payouts_enabled': True}
+        provider.bank_access_blocked = True
+        configured(config)
+        config.stripe_mode, config.stripe_secret_key = 'live', 'sk_live_fixture'
+        service = StripeZeroCheckout(db, config, provider.client())
+        await service.ensure_account()
+        assert service.status()['ready'] is True
+        assert service.metrics()['payout_destination']['status'] == 'bank_destination_not_accessible'
+        assert service.metrics()['payout_destination']['verified'] is False
+        await service.close()
+    asyncio.run(run())
+
+
+def test_disabled_live_charge_capability_blocks_checkout_without_provider_writes(db, config):
+    async def run():
+        provider = FixtureStripe()
+        provider.account_flags = {'charges_enabled': False, 'payouts_enabled': False}
+        configured(config)
+        config.stripe_mode, config.stripe_secret_key = 'live', 'sk_live_fixture'
+        service = StripeZeroCheckout(db, config, provider.client())
+        with pytest.raises(CheckoutError, match='stripe_live_payments_not_enabled'):
+            await purchase(service)
+        assert all(method == 'GET' for method, _, _ in provider.calls)
         assert not db.rows('SELECT * FROM checkout_orders')
         await service.close()
     asyncio.run(run())

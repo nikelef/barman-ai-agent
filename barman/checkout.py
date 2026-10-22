@@ -36,17 +36,36 @@ class StripeZeroCheckout:
             follow_redirects=False, limits=httpx.Limits(max_connections=3))
         self.account_verified_at = 0
         self.last_error = ''
+        self.account_snapshot = {}
+        self.payout_snapshot = {'status': 'live_account_access_required', 'verified': False,
+                                'bank_name': None, 'last4': None, 'checked_at': None}
+
+    @property
+    def active_key(self):
+        c = self.config
+        return c.stripe_sandbox_secret_key if c.stripe_mode == 'test' and c.stripe_sandbox_secret_key else c.stripe_secret_key
+
+    @property
+    def api_account_id(self):
+        c = self.config
+        return c.stripe_sandbox_account_id if c.stripe_mode == 'test' and c.stripe_sandbox_account_id else c.stripe_account_id
 
     @property
     def configured(self):
         c = self.config
         return bool(c.stripe_enabled and c.stripe_mode in ('test', 'live')
-                    and re.fullmatch(r'acct_[A-Za-z0-9]+', c.stripe_account_id)
-                    and re.fullmatch(r'(?:sk|rk)_' + c.stripe_mode + r'_[A-Za-z0-9_]+', c.stripe_secret_key))
+                    and re.fullmatch(r'acct_[A-Za-z0-9]+', self.api_account_id)
+                    and re.fullmatch(r'(?:sk|rk)_' + c.stripe_mode + r'_[A-Za-z0-9_]+', self.active_key))
 
     def status(self):
         return {'merchant': 'CeoAgentAI', 'provider': 'stripe', 'mode': self.config.stripe_mode,
                 'account_id': self.config.stripe_account_id, 'configured': self.configured,
+                'api_account_id': self.api_account_id,
+                'sandbox_account_id': self.config.stripe_sandbox_account_id or None,
+                'account_name': self.account_snapshot.get('name'),
+                'live_payments_enabled': bool(self.config.stripe_mode == 'live' and self.account_verified_at
+                                              and self.account_snapshot.get('charges_enabled')),
+                'live_payouts_enabled': self.account_snapshot.get('payouts_enabled') if self.config.stripe_mode == 'live' else None,
                 'ready': bool(self.configured and self.account_verified_at),
                 'status': self.last_error or ('ready' if self.account_verified_at else
                          'account_verification_pending' if self.configured else 'matching_stripe_key_required'),
@@ -63,7 +82,7 @@ class StripeZeroCheckout:
             headers['Idempotency-Key'] = 'barman-zero:' + key
         try:
             response = await self.client.request(method, '/v1/' + path, data=data,
-                auth=(self.config.stripe_secret_key, ''), headers=headers)
+                auth=(self.active_key, ''), headers=headers)
             if response.is_error or response.is_redirect or len(response.content) > 1_048_576:
                 raise CheckoutError('stripe_request_failed', 503)
             result = response.json()
@@ -84,11 +103,44 @@ class StripeZeroCheckout:
             self.account_verified_at = 0
             self.last_error = exc.code
             raise
-        if account.get('id') != self.config.stripe_account_id:
+        if account.get('id') != self.api_account_id:
             self.account_verified_at = 0
             self.last_error = 'stripe_account_mismatch'
             raise CheckoutError(self.last_error, 503)
+        self.account_snapshot = {
+            'name': account.get('settings', {}).get('dashboard', {}).get('display_name')
+                    or account.get('business_profile', {}).get('name'),
+            'charges_enabled': account.get('charges_enabled'), 'payouts_enabled': account.get('payouts_enabled')}
+        if self.config.stripe_mode == 'live':
+            self.account_verified_at = 0
+            await self.inspect_payout_destination()
+            if account.get('charges_enabled') is not True:
+                self.last_error = 'stripe_live_payments_not_enabled'
+                raise CheckoutError(self.last_error, 503)
         self.account_verified_at, self.last_error = now(), ''
+
+    async def inspect_payout_destination(self):
+        """Read-only live destination check; never configure a bank or create a payout."""
+        self.payout_snapshot = {'status': 'bank_destination_not_accessible', 'verified': False,
+                                'bank_name': None, 'last4': None, 'checked_at': now()}
+        try:
+            banks = await self.api('GET', 'accounts/' + self.api_account_id + '/external_accounts?object=bank_account&limit=100')
+        except CheckoutError:
+            return
+        items = banks.get('data', [])
+        if not isinstance(items, list) or banks.get('has_more'):
+            return
+        bank = next((b for b in items if b.get('currency') == 'eur' and b.get('default_for_currency') is True), None)
+        if not bank:
+            self.payout_snapshot['status'] = 'no_default_eur_bank_found'
+            return
+        revolut = 'REVOLUT' in str(bank.get('bank_name', '')).upper()
+        usable = bank.get('status') in ('verified', 'validated') and self.account_snapshot.get('payouts_enabled') is True
+        self.payout_snapshot.update(
+            status=('revolut_verified' if usable else 'revolut_saved_not_verified') if revolut else 'default_eur_bank_is_not_revolut',
+            verified=bool(revolut and usable), bank_name=bank.get('bank_name'), last4=bank.get('last4'),
+            currency=bank.get('currency'), bank_status=bank.get('status'),
+            stripe_payouts_enabled=self.account_snapshot.get('payouts_enabled'))
 
     def rows(self, identifier):
         return self.db.rows('SELECT * FROM checkout_orders WHERE id=:id', {'id': identifier})
@@ -136,7 +188,7 @@ class StripeZeroCheckout:
                 result['live_zero_checkouts' if row['livemode'] else 'sandbox_zero_checkouts'] += row['n']
             else:
                 result['pending_checkouts'] += row['n']
-        return {**self.status(), **result}
+        return {**self.status(), **result, 'payout_destination': self.payout_snapshot.copy()}
 
     async def purchase(self, *, buyer_name, buyer_reference, idempotency_key, source='direct',
                        identity_evidence='self_declared', qa=False):
@@ -208,7 +260,7 @@ class StripeZeroCheckout:
             row = self.rows(identifier)[0]
         if not row['provider_ref']:
             invoice = await self.api('POST', 'invoices', {'customer': row['customer_ref'], 'currency': 'eur',
-                'collection_method': 'send_invoice', 'days_until_due': '1', 'auto_advance': 'false',
+                'collection_method': 'charge_automatically', 'auto_advance': 'false',
                 'pending_invoice_items_behavior': 'exclude', 'automatic_tax[enabled]': 'false',
                 'description': PRODUCT, **metadata}, identifier + ':invoice')
             reference = invoice.get('id', '')
@@ -235,7 +287,7 @@ class StripeZeroCheckout:
             or invoice.get('customer') != row['customer_ref']
             or invoice.get('livemode') is not bool(row['livemode'])
             or invoice.get('metadata', {}).get('barman_order_id') != row['id']
-            or invoice.get('currency') != 'eur' or invoice.get('collection_method') != 'send_invoice'):
+            or invoice.get('currency') != 'eur' or invoice.get('collection_method') != 'charge_automatically'):
             raise CheckoutError('stripe_invoice_identity_mismatch')
         for field in ('total', 'subtotal', 'amount_due', 'amount_paid', 'amount_remaining', 'starting_balance'):
             if type(invoice.get(field)) is not int or invoice[field] != 0:

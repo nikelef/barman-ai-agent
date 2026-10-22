@@ -21,6 +21,8 @@ class Config:
     community_handle: str = field(default_factory=lambda: os.getenv('BARMAN_WIGGLE_HANDLE', 'barman-ai-agent'))
     stripe_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_ENABLED', 'false').lower() == 'true')
     stripe_secret_key: str = field(default_factory=lambda: os.getenv('STRIPE_SECRET_KEY', ''))
+    stripe_sandbox_secret_key: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_SANDBOX_SECRET_KEY', ''))
+    stripe_sandbox_account_id: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_SANDBOX_ACCOUNT_ID', ''))
     stripe_webhook_secret: str = field(default_factory=lambda: os.getenv('STRIPE_WEBHOOK_SECRET', ''))
     stripe_account_id: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_ACCOUNT_ID', ''))
     stripe_mode: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_MODE', 'test'))
