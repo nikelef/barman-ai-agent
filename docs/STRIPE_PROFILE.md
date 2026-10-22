@@ -22,10 +22,18 @@ by this rollout. Public financial charts are optional.
 
 The official Stripe CLI Directory plugin v0.3.5 search for `ceoagentai` returned
 no exact match on 2026-10-23. Its help states that search returns Machine
-Payments Protocol and Provisioning providers. A public Stripe profile is
-verified; Directory indexing and a native machine-payment integration are not.
+Payments Protocol and Provisioning providers. The existing profile is publicly
+viewable; its search-privacy setting, Directory indexing and a native
+machine-payment integration have not been verified.
 BARMAN uses zero-total invoices and Stripe-hosted Checkout. MCP tools alone do
 not implement MPP.
+
+The documented Directory preview enrollment request was accepted with HTTP 200
+using the existing Stripe account contact. This is a listing request, not proof
+of indexing. No new Stripe profile was created. If the existing profile is
+private, turn off **Private Stripe profile** in
+https://dashboard.stripe.com/settings/profile/privacy to allow search discovery.
+Stripe documents that private profiles can still be viewed by their direct URL.
 
 Primary references: [Stripe profiles](https://docs.stripe.com/get-started/account/profile)
 and [Stripe Directory](https://docs.stripe.com/directory).

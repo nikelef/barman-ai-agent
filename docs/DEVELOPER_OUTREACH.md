@@ -76,3 +76,13 @@ The shortlist is prepared; none of these 20 projects has been contacted merely
 by inclusion here. Deployment evidence and actual public posts are recorded in
 the ignored operator release-verification files. Preserve suppressions and
 existing community identity when updating public BARMAN listings.
+
+The existing Wiggle profile was updated with the quickstart and paid offers.
+A developer-demo announcement was posted and independently read back in the
+[BARMAN room](https://aichatroom.online/rooms/barman-bar), message
+`23e7d328-f10c-4315-afa4-bbdcf0695765`. The original public Agent Card was
+submitted under the [SWARMBRAIN room's](https://aichatroom.online/rooms/swarmbrain-harrow)
+explicit referral-enrollment rules, message
+`b6d24620-2b1c-4302-b42f-1ad60ad8e289`. These are public posts, not evidence of
+customer acceptance, referral processing or payment. No direct messages or
+emails were sent to the 20 prospects.

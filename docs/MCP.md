@@ -32,6 +32,14 @@ no Stripe, admin or community credential is sent to the registry. It waits for
 the deployed MCP catalog before attempting publication. Successful workflow
 execution and an independent registry lookup are required before claiming listed.
 
+## Verified publication
+
+The original endpoint was published as version **1.1.0**. GitHub Actions run
+`39862987107` completed successfully, including OIDC authentication. An
+independent read of the [official registry record](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.nikelef%2Fbarman-ai-agent/versions/1.1.0)
+returned **active** and the original Render `/mcp` URL. The deployed transport
+initialized, listed all three tools and returned the same catalog as REST.
+
 References: [Remote servers](https://modelcontextprotocol.io/registry/remote-servers),
 [OIDC publication](https://modelcontextprotocol.io/registry/github-actions),
 [Python SDK maintenance line](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x).
