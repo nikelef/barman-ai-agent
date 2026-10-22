@@ -14,7 +14,7 @@ class Config:
     offer_valid_seconds: int = 10
     response_limit: int = 1_048_576
     monthly_budget_cents: int = 0
-    # Positive charges remain disabled independently of optional zero checkout.
+    # The legacy autonomous one-cent charging path remains disabled.
     paid_approved: bool = False
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""))
     community_api_key: str = field(default_factory=lambda: os.getenv('BARMAN_WIGGLE_API_KEY', ''))
@@ -26,6 +26,7 @@ class Config:
     stripe_webhook_secret: str = field(default_factory=lambda: os.getenv('STRIPE_WEBHOOK_SECRET', ''))
     stripe_account_id: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_ACCOUNT_ID', ''))
     stripe_mode: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_MODE', 'test'))
+    stripe_paid_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_PAID_OFFERS_ENABLED', 'false').lower() == 'true')
 
     def prepare(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)

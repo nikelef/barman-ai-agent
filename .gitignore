@@ -12,5 +12,6 @@ dist/
 *.db*
 *.sqlite*
 node_modules/
+*.private.json
 cloud-scheduler/dist/
 

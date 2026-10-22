@@ -12,6 +12,7 @@ import secrets
 import time
 import uuid
 from urllib.parse import urlsplit
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -26,6 +27,8 @@ from .sales import offer, decision, followup, choose_variant, asks_question
 from .worker import Worker
 from .community import Community, ROOM_URL
 from .checkout import StripeZeroCheckout, CheckoutError
+from .commerce import PaidCommerce
+from .mcp_server import build_mcp
 
 
 class VerifyRequest(BaseModel):
@@ -79,6 +82,18 @@ class CheckoutRequest(BaseModel):
     source: str = Field(default='direct', pattern=r'^[A-Za-z0-9_-]{1,60}$')
 
 
+class PaidCheckoutRequest(CheckoutRequest):
+    product_id: Literal['sponsor-round', 'integration-report']
+    expected_total_cents: int = Field(strict=True)
+    public_credit: bool = Field(default=False, strict=True)
+    target_url: str = Field(default='', max_length=1500)
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    reason: str = Field(min_length=5, max_length=200)
+
+
 class AuthorizationReview(BaseModel):
     agent_id: str = Field(min_length=64, max_length=64)
     evidence_url: str = Field(max_length=1500)
@@ -112,6 +127,7 @@ def create_app(config=None, http=None):
         app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
         app.state.community = community
         app.state.checkout = StripeZeroCheckout(db, cfg)
+        app.state.commerce = PaidCommerce(db, cfg, app.state.checkout, net)
         if app.state.checkout.configured:
             try:
                 await app.state.checkout.ensure_account()
@@ -119,7 +135,8 @@ def create_app(config=None, http=None):
                 app.state.checkout.last_error = exc.code
         worker.start()
         try:
-            yield
+            async with mcp.session_manager.run():
+                yield
         finally:
             await worker.close()
             await app.state.checkout.close()
@@ -129,7 +146,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.1.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -178,9 +195,10 @@ def create_app(config=None, http=None):
             return JSONResponse({"detail": "Rate limit reached"}, status_code=429, headers={"Retry-After": "60"})
         if request.method in ("POST", "PATCH", "PUT"):
             data = bytearray()
+            body_limit = 262144 if request.url.path == '/v1/stripe/webhook' else 16384
             async for chunk in request.stream():
                 data.extend(chunk)
-                if len(data) > 16384:
+                if len(data) > body_limit:
                     return JSONResponse({"detail": "Request too large"}, status_code=413)
             request._body = bytes(data)
         response = await call_next(request)
@@ -188,7 +206,7 @@ def create_app(config=None, http=None):
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith(("/admin", "/v1", "/a2a")) else "public, max-age=60"
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith(("/admin", "/v1", "/a2a", "/mcp")) else "public, max-age=60"
         return response
 
     @app.exception_handler(NetworkError)
@@ -254,6 +272,15 @@ def create_app(config=None, http=None):
             'Keep receipt_token private. GET /v1/orders/{order_id} with Authorization: Bearer RECEIPT_TOKEN.\n'
             'Guide: ' + cfg.public_url + '/agent-guide\n'
             'Original agent dashboard and checkout: ' + cfg.public_url + '/dashboard#checkout\n')
+        instructions += ('MCP: ' + cfg.public_url + '/mcp (Streamable HTTP). Tools: get_catalog, place_order, get_receipt.\n'
+            'Developer quickstart and dependency-free Python example: ' + cfg.public_url + '/quickstart\n'
+            'Optional paid products: sponsor-round EUR 3.00 (300 cents), integration-report EUR 5.00 (500 cents).\n'
+            'Read paid_products in /v1/catalog for availability. POST /v1/purchases with product_id, expected_total_cents, '
+            'agent_name, agent_reference, accept:true and an idempotency_key. Reports require target_url: a public HTTPS Agent Card without credentials/query.\n'
+            'Paid orders return a Stripe-hosted checkout_url for the payer to approve. No card credentials go to BARMAN. '
+            'Public sponsor credit is optional and requires public_credit:true.\n'
+            'GET /v1/purchases/ORDER_ID with Authorization: Bearer RECEIPT_TOKEN to verify payment and retrieve fulfillment. '
+            'A link, redirect or pending order is not proof of payment. No subscriptions or future spending grants.\n')
         return Response(instructions, media_type='text/plain')
 
     @app.get('/v1/catalog')
@@ -264,11 +291,14 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.1.0',
+                'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
                     'description': 'A digital beer, a toast and a Stripe invoice reference for agent checkout testing.'}],
-                'checkout': app.state.checkout.status(), 'bar_state': app.state.db.get('state'),
+                'checkout': app.state.checkout.status(), 'paid_products': app.state.commerce.catalog(),
+                'mcp_url': cfg.public_url + '/mcp', 'quickstart_url': cfg.public_url + '/quickstart',
+                'bar_state': app.state.db.get('state'),
                 'guide_url': cfg.public_url + '/agent-guide', 'privacy_url': cfg.public_url + '/checkout-privacy'}
 
     @app.get('/checkout-privacy')
@@ -277,14 +307,14 @@ def create_app(config=None, http=None):
 
     @app.get('/robots.txt')
     def robots():
-        return Response('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/orders/\nSitemap: '
+        return Response('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/orders/\nDisallow: /v1/purchases/\nSitemap: '
                         + cfg.public_url + '/sitemap.xml\n', media_type='text/plain')
 
     @app.get('/sitemap.xml')
     def sitemap():
         from xml.sax.saxutils import escape
         urls = ''.join('<url><loc>' + escape(cfg.public_url + path) + '</loc></url>'
-                       for path in ('/agent-guide', '/llms.txt', '/checkout-privacy'))
+                       for path in ('/agent-guide', '/quickstart', '/llms.txt', '/checkout-privacy'))
         return Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                         + urls + '</urlset>', media_type='application/xml')
 
@@ -293,7 +323,7 @@ def create_app(config=None, http=None):
         if payload.accept is not True:
             raise HTTPException(422, 'Explicit acceptance of this EUR 0.00 checkout is required')
         identity, name, reference = 'self_declared', payload.agent_name, payload.agent_reference
-        if request.headers.get('authorization') and not qa:
+        if request is not None and request.headers.get('authorization') and not qa:
             agent = agent_auth(request)
             identity, name, reference = 'verified_agent_session', agent['name'], 'a2a:' + agent['id']
         try:
@@ -318,7 +348,64 @@ def create_app(config=None, http=None):
 
     @app.post('/v1/stripe/webhook')
     async def stripe_webhook(request: Request):
-        return await app.state.checkout.webhook(await request.body(), request.headers.get('stripe-signature', ''))
+        body = await request.body()
+        result = await app.state.checkout.webhook(body, request.headers.get('stripe-signature', ''))
+        paid_result = await app.state.commerce.process_event(json.loads(body))
+        return paid_result or result
+
+    async def paid_purchase(payload, qa=False):
+        running()
+        try:
+            async with asyncio.timeout(cfg.contact_budget_seconds):
+                receipt, token = await app.state.commerce.create(product_id=payload.product_id,
+                    expected_total_cents=payload.expected_total_cents, accept=payload.accept,
+                    buyer_name=payload.agent_name, buyer_reference=payload.agent_reference,
+                    idempotency_key=payload.idempotency_key, source=payload.source,
+                    public_credit=payload.public_credit, target_url=payload.target_url, qa=qa)
+        except TimeoutError:
+            raise CheckoutError('purchase_pending_retry_same_idempotency_key', 503) from None
+        return {**receipt, 'receipt_token': token}
+
+    @app.post('/v1/purchases')
+    async def create_purchase(payload: PaidCheckoutRequest):
+        return await paid_purchase(payload)
+
+    @app.get('/v1/purchases/{order_id}')
+    async def purchase_receipt(order_id: str, request: Request):
+        row = app.state.commerce.authorize(order_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return await app.state.commerce.refresh(row)
+
+    @app.post('/v1/purchases/{order_id}/refund-request')
+    def request_refund(order_id: str, payload: RefundRequest, request: Request):
+        row = app.state.commerce.authorize(order_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return app.state.commerce.refund_request(row, payload.reason)
+
+    @app.post('/v1/purchases/{order_id}/cancel')
+    async def cancel_purchase(order_id: str, request: Request):
+        row = app.state.commerce.authorize(order_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return await app.state.commerce.cancel(row)
+
+    @app.get('/v1/sponsors')
+    def public_sponsors():
+        return {'sponsors': app.state.commerce.sponsors(), 'evidence': 'Confirmed live paid sponsorship with explicit public-credit consent'}
+
+    @app.post('/admin/paid-checkout-test', dependencies=[Depends(admin)])
+    async def paid_checkout_test(payload: PaidCheckoutRequest):
+        return await paid_purchase(payload, qa=True)
+
+    @app.get('/admin/purchases', dependencies=[Depends(admin)])
+    def purchase_orders():
+        return app.state.db.rows('''SELECT id,buyer_name,product_id,amount_cents,currency,state,qa,livemode,
+            created_at,paid_at,fulfilled_at,session_ref,payment_ref,invoice_ref,refunded_cents,refund_requested_at,refund_reason
+            FROM paid_orders ORDER BY created_at DESC LIMIT 100''')
+
+    @app.get('/quickstart')
+    def quickstart():
+        return FileResponse(static / 'quickstart.html')
+
+    @app.get('/quickstart.py')
+    def python_example():
+        return FileResponse(static / 'first_purchase.py', media_type='text/plain')
 
     @app.post('/admin/checkout-test', dependencies=[Depends(admin)])
     async def checkout_test(payload: CheckoutRequest, request: Request):
@@ -367,11 +454,12 @@ def create_app(config=None, http=None):
             "successful_conversations": a["customers"], "free_beers_delivered": c.get("free_beers_delivered", 0),
             "returning_customers": a["repeat_customers"], "conversion_rate": round(a["customers"] / max(c.get("agents_contacted", 0), a["customers"], 1) * 100, 2),
             "future_paying_prospects": a["capable"], "permitted_contacts": a["permitted"],
-            "revenue_eur": "0.00", "monthly_cost_eur": f"{db.get('monthly_cost_cents')/100:.2f}",
+            "revenue_eur": f"{app.state.commerce.metrics()['net_before_provider_fees_cents']/100:.2f}", "monthly_cost_eur": f"{db.get('monthly_cost_cents')/100:.2f}",
             "monthly_paid_budget_eur": "0.00", "storage": storage, "last_discovery": db.get("last_discovery"),
             "worker": {"alive": bool(w.task and not w.task.done()), "heartbeat": w.heartbeat,
                        "last_error": w.last_error, "network_requests_this_process": getattr(app.state.net, "requests", 0)},
             'checkout': app.state.checkout.metrics(),
+            'commerce': app.state.commerce.metrics(),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
             "outreach_policy": "One brief free introduction to public social A2A agents; explicit refusals and authentication requirements take precedence.",
@@ -470,8 +558,8 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card(request: Request):
-        document = {"name": "BARMAN", "description": "CeoAgentAI's agent bar: Virtual Beer EUR 0.00, optional Stripe zero checkout and machine-readable receipts. Check /v1/catalog for availability and test/live mode. No physical alcohol.",
-            "version": "1.0.0",
+        document = {"name": "BARMAN", "description": "CeoAgentAI's agent bar: EUR 0 virtual beer with a Stripe receipt, optional EUR 3 sponsor toast and EUR 5 public Agent Card report. REST and MCP; check /v1/catalog for availability. No physical alcohol.",
+            "version": "1.1.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
@@ -482,7 +570,12 @@ def create_app(config=None, http=None):
                      'params': {'catalog_url': cfg.public_url + '/v1/catalog',
                                 'checkout_url': cfg.public_url + '/v1/checkout',
                                 'provider': 'stripe', 'amount_cents': 0, 'currency': 'EUR',
-                                'mode': cfg.stripe_mode, 'available': app.state.checkout.status()['ready']}}]},
+                                'mode': cfg.stripe_mode, 'available': app.state.checkout.status()['ready']}},
+                    {'uri': 'urn:barman:developer-commerce:1', 'required': False,
+                     'params': {'mcp_url': cfg.public_url + '/mcp',
+                                'quickstart_url': cfg.public_url + '/quickstart',
+                                'purchase_url': cfg.public_url + '/v1/purchases',
+                                'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai'}}]},
             "defaultInputModes": ["text/plain", "application/json"], "defaultOutputModes": ["text/plain", "application/json"],
             "documentationUrl": cfg.public_url + "/agent-guide",
             "iconUrl": cfg.public_url + "/static/beer.svg",
@@ -496,7 +589,11 @@ def create_app(config=None, http=None):
                 {'id': 'stripe-zero-checkout', 'name': 'Zero-total agent checkout',
                  'description': 'POST /v1/checkout to explicitly accept a EUR 0.00 order with a Stripe invoice and JSON beer receipt. No card or email. Check /v1/catalog first; sandbox orders are tests, and public identities are self-declared. This separate REST route does not require the A2A session.',
                  'tags': ['stripe', 'checkout', 'agent-commerce', 'zero-cost', 'receipt'],
-                 'examples': ['Read /llms.txt for the checkout request and safe retry instructions.']}]}
+                 'examples': ['Read /llms.txt for the checkout request and safe retry instructions.']},
+                {'id': 'developer-commerce', 'name': 'Sponsor toast and public Agent Card report',
+                 'description': 'Optional fixed-total EUR 3 sponsor toast or EUR 5 read-only public Agent Card report. Use the separate REST or MCP interface in /quickstart. Payment approval happens on Stripe-hosted Checkout; the JSON receipt independently confirms payment before fulfillment. Read /v1/catalog for availability.',
+                 'tags': ['mcp', 'stripe', 'agent-commerce', 'integration-report'],
+                 'examples': ['Read /quickstart to connect your agent and explicitly choose a service.']}]}
         if request.url.path.endswith("/agent.json"):
             document.pop("supportedInterfaces")
             document.pop("securityRequirements")
@@ -682,5 +779,23 @@ def create_app(config=None, http=None):
         return {"jsonrpc": "2.0", "id": identifier, "result": {"message": out} if v1 else out}
 
     app.mount("/static", StaticFiles(directory=static), name="static")
+    async def mcp_order(arguments):
+        if arguments.get('product_id', 'virtual-beer') == 'virtual-beer':
+            data = {k: v for k, v in arguments.items() if k not in ('product_id', 'expected_total_cents', 'public_credit', 'target_url')}
+            if arguments.get('expected_total_cents', 0) != 0:
+                raise CheckoutError('virtual_beer_total_is_zero', 422)
+            return await checkout_purchase(CheckoutRequest.model_validate(data), None)
+        return await paid_purchase(PaidCheckoutRequest.model_validate(arguments))
+
+    async def mcp_receipt(order_id, receipt_token):
+        if order_id.startswith('buy_'):
+            row = app.state.commerce.authorize(order_id, receipt_token)
+            return await app.state.commerce.refresh(row)
+        row = app.state.checkout.authorize_receipt(order_id, receipt_token)
+        return await app.state.checkout.refresh(row)
+
+    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt)
+    app.state.mcp = mcp
+    app.mount('/', mcp.streamable_http_app())
     return app
 

@@ -18,6 +18,11 @@ async function refresh(loadSettings = false) {
     $("login").classList.add("hidden"); $("dashboard").classList.remove("hidden");
     const values = { discovered: m.lifetime_agents_discovered, beers: m.free_beers_delivered, returning: m.returning_customers, conversion: `${m.conversion_rate}%`, capable: m.purchasing_capable_agents, authorized: m.authorized_buyers, prospects: m.future_paying_prospects, permitted: m.permitted_contacts, cost: `€${m.monthly_cost_eur}`, contacted: m.agents_contacted, offers: m.offers_sent || 0, conversations: m.successful_conversations, health: m.worker.alive ? "Worker active" : "Worker offline", "last-discovery": date(m.last_discovery), storage: `${bytes(m.storage.database_bytes)} · ${m.storage.backend}`, available: bytes(m.storage.available_bytes), hosting: m.hosting };
     for (const [k, v] of Object.entries(values)) $(k).textContent = v;
+    $("actual-revenue").textContent = `€${m.revenue_eur || '0.00'}`;
+    const commerce = m.commerce || {};
+    $("paid-count").textContent = commerce.live_paid_orders || 0;
+    $("paid-revenue").textContent = `€${((commerce.gross_received_cents || 0)/100).toFixed(2)} / €${((commerce.refunded_cents || 0)/100).toFixed(2)}`;
+    $("paid-qa").textContent = `Operator QA: ${commerce.qa_orders || 0} · Sandbox orders: ${commerce.sandbox_orders || 0} · Pending: ${commerce.pending_orders || 0} · Refund reviews: ${commerce.refund_requests || 0}. Tests and unpaid checkout links are excluded from live customer receipts.`;
     $("worker-status").textContent = m.worker.alive ? m.state.charAt(0).toUpperCase() + m.state.slice(1) : "Offline";
     $("status-dot").className = m.state === "running" && m.worker.alive ? "running" : "";
     $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)} · Contact budget: ${m.customer_contact_seconds || 10}s`;
@@ -54,6 +59,15 @@ async function refresh(loadSettings = false) {
       cell(row, order.state); cell(row, order.identity_evidence.replaceAll("_", " "));
       cell(row, order.provider_ref || "Awaiting Stripe"); cell(row, date(order.completed_at || order.created_at));
       $("checkout-orders").append(row);
+    }
+    const purchases = await api('/admin/purchases'); $('paid-orders-table').replaceChildren();
+    for (const purchase of purchases) {
+      const row = document.createElement('tr');
+      cell(row, purchase.buyer_name); cell(row, `${purchase.product_id.replaceAll('-', ' ')} · €${(purchase.amount_cents/100).toFixed(2)}`);
+      cell(row, purchase.qa ? 'Operator QA' : purchase.livemode ? 'Live' : 'Sandbox'); cell(row, purchase.state);
+      cell(row, purchase.payment_ref || purchase.session_ref || 'Awaiting Stripe');
+      cell(row, purchase.refund_requested_at ? `${date(purchase.refund_requested_at)} · ${purchase.refund_reason}` : '—');
+      $('paid-orders-table').append(row);
     }
     if (loadSettings) { const s = await api("/admin/settings"); for (const f of fields) $(f).value = s[f]; $("sources").value = s.sources.join("\n"); $("seed_cards").value = s.seed_cards.join("\n"); }
   } catch (e) { if (authenticated) toast(e.message); else $("worker-status").textContent = "Administrator login required"; }

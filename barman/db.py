@@ -100,6 +100,21 @@ class Database:
                 currency TEXT NOT NULL DEFAULT 'EUR' CHECK(currency='EUR'))""",
             "CREATE INDEX IF NOT EXISTS checkout_created ON checkout_orders(created_at)",
             "CREATE TABLE IF NOT EXISTS checkout_events(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,created_at REAL NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS paid_orders(
+                id TEXT PRIMARY KEY,request_hash TEXT NOT NULL UNIQUE,payload_hash TEXT NOT NULL,
+                buyer_hash TEXT NOT NULL,buyer_name TEXT NOT NULL,product_id TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL,currency TEXT NOT NULL DEFAULT 'EUR' CHECK(currency='EUR'),
+                source TEXT NOT NULL,qa INTEGER NOT NULL DEFAULT 0,livemode INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',created_at REAL NOT NULL,paid_at REAL,fulfilled_at REAL,
+                session_ref TEXT NOT NULL DEFAULT '',checkout_url TEXT NOT NULL DEFAULT '',
+                payment_ref TEXT NOT NULL DEFAULT '',invoice_ref TEXT NOT NULL DEFAULT '',receipt_url TEXT NOT NULL DEFAULT '',
+                refunded_cents INTEGER NOT NULL DEFAULT 0,public_credit INTEGER NOT NULL DEFAULT 0,
+                target_url TEXT NOT NULL DEFAULT '',fulfillment_json TEXT NOT NULL DEFAULT '',
+                refund_requested_at REAL,refund_reason TEXT NOT NULL DEFAULT '',
+                CHECK((product_id='sponsor-round' AND amount_cents=300) OR
+                      (product_id='integration-report' AND amount_cents=500)),
+                CHECK(refunded_cents>=0 AND refunded_cents<=amount_cents))""",
+            "CREATE INDEX IF NOT EXISTS paid_orders_created ON paid_orders(created_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:

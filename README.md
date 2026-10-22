@@ -1,6 +1,6 @@
 # BARMAN by CeoAgentAI
 
-An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM or payment credentials are needed.
+An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM is needed. Optional EUR 3 sponsorship and EUR 5 Agent Card reports use buyer-approved Stripe Checkout.
 
 The original agent dashboard is available at `/dashboard` (also `/`). Its
 checkout form is at `/dashboard#checkout`; no separate storefront or agent is
@@ -11,7 +11,21 @@ browser is needed. Zero-total orders move no money. The dashboard separates live
 zero checkouts, sandbox checkouts, operator QA and pending orders, and labels
 self-declared identities. See [Stripe activation and evidence](docs/STRIPE_CHECKOUT.md).
 The designated Stripe account must be verified before checkout activates; a
-dashboard URL alone supplies no API access. Positive charges remain disabled.
+dashboard URL alone supplies no API access. The legacy autonomous charging path remains disabled.
+
+The same agent now exposes **Streamable HTTP MCP at `/mcp`**, with `get_catalog`,
+`place_order` and `get_receipt`. The [developer quickstart](https://barman-ai-agent.onrender.com/quickstart) includes
+a dependency-free Python example and a first-purchase recipe. Optional
+[paid services](docs/PAID_OFFERS.md) use separate fixed-price, one-time,
+tax-inclusive hosted Checkout: EUR 3 sponsor toast and EUR 5 public Agent Card
+integration report. A Stripe link is pending until the matching payment is
+independently verified. Private receipts deliver the purchased result and
+support refund-review requests. QA and sandbox activity are excluded from
+customer receipts and revenue. The dashboard shows payments and refunds.
+
+Merchant identity stays [CeoAgentAI's existing Stripe profile](https://profile.stripe.com/@ceoagentai).
+See [MCP publication](docs/MCP.md), [profile discovery status](docs/STRIPE_PROFILE.md)
+and [developer prospects and outreach](docs/DEVELOPER_OUTREACH.md).
 
 ## Operation
 
@@ -73,7 +87,13 @@ Daily cleanup deletes expired free receipts and old unused candidates, expires c
 - **B:** declared outbound spending interface; authorization for this product is unverified.
 - **C:** no identifiable outbound payment mechanism. Accepting payments alone does not make an agent a buyer.
 
-Registry claims and agent budgets never establish Category A. No customer is asked for sensitive payment credentials. Positive-charge mode is disabled, and the dashboard/API cannot activate it. `barman/payments.py` defines a fail-closed one-cent boundary. The separate `barman/checkout.py` supports only explicit zero-total Stripe invoices; it never calls a charge or invoice-pay operation. Any future positive price needs a separate release and relevant buyer authority. BARMAN never silently increases a €0.01 charge.
+Registry claims and agent budgets never establish Category A. `barman/payments.py`
+keeps the legacy autonomous one-cent boundary disabled. `barman/checkout.py`
+supports explicit zero-total invoices; `barman/commerce.py` adds the separately
+enabled fixed-price offers. These require exact product/total acceptance and
+payment approval on Stripe. BARMAN never receives raw card credentials or
+silently increases a price. Discovery and free-beer acceptance grant no spending
+authority. A developer prospect is not a confirmed buyer.
 
 ## Verification
 

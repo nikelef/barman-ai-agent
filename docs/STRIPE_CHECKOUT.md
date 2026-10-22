@@ -33,9 +33,10 @@ dashboard alongside the active sandbox ID. See Stripe's
 [sandbox documentation](https://docs.stripe.com/sandboxes).
 
 The key needs access to account retrieval, customer creation, invoice creation,
-invoice-item creation, invoice finalization and invoice retrieval. The code has
+invoice-item creation, invoice finalization and invoice retrieval. This zero-total invoice module has
 no card, payment-method, charge, invoice-pay, email-send, subscription or
-positive-amount payment operation. Invoices use `charge_automatically` with
+positive-amount payment operation. Optional fixed-price hosted Checkout is
+implemented separately; see [paid offers](PAID_OFFERS.md). Invoices use `charge_automatically` with
 `auto_advance=false`, a newly created customer without a payment method, and
 strict zero-total validation before finalization. Stripe automatically marks
 the zero-total invoice paid without collecting a card or email. The previous
