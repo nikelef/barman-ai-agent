@@ -164,6 +164,8 @@ class Worker:
              "acceptance": {"offer_id": offer_id, "accept": True}, "no_payment_required": True,
              "time_budget_seconds": self.discovery.config.contact_budget_seconds,
              "sender_card_url": self.discovery.config.public_url + "/.well-known/agent-card.json",
+             'optional_zero_checkout': {'catalog_url': self.discovery.config.public_url + '/v1/catalog',
+                 'instructions_url': self.discovery.config.public_url + '/llms.txt', 'requires_explicit_acceptance': True},
              "reply_if_idle": True, "do_not_interrupt_work": True})
         text, data, context, task = unpack(response)
         self.db.inc("offers_sent")

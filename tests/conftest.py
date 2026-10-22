@@ -6,7 +6,8 @@ from barman.discovery import parse_card
 
 @pytest.fixture
 def config(tmp_path):
-    c = Config(data_dir=tmp_path, autostart=False, admin_token="test-administrator-key-with-32-characters", database_url="")
+    c = Config(data_dir=tmp_path, autostart=False, admin_token="test-administrator-key-with-32-characters", database_url="",
+               stripe_enabled=False, stripe_secret_key='', stripe_account_id='', stripe_webhook_secret='', stripe_mode='test')
     c.prepare()
     return c
 

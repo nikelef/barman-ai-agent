@@ -89,6 +89,17 @@ class Database:
                 scope TEXT NOT NULL, max_cents INTEGER NOT NULL,expires_at REAL NOT NULL,
                 reviewed_at REAL NOT NULL)""",
             "CREATE TABLE IF NOT EXISTS leases(name TEXT PRIMARY KEY,holder TEXT NOT NULL,until_at REAL NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS checkout_orders(
+                id TEXT PRIMARY KEY,request_hash TEXT NOT NULL UNIQUE,payload_hash TEXT NOT NULL,
+                buyer_hash TEXT NOT NULL,buyer_name TEXT NOT NULL,identity_evidence TEXT NOT NULL,
+                source TEXT NOT NULL,qa INTEGER NOT NULL DEFAULT 0,livemode INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',created_at REAL NOT NULL,completed_at REAL,
+                customer_ref TEXT NOT NULL DEFAULT '',provider_ref TEXT NOT NULL DEFAULT '',
+                invoice_url TEXT NOT NULL DEFAULT '',beer_id TEXT NOT NULL UNIQUE,
+                amount_cents INTEGER NOT NULL DEFAULT 0 CHECK(amount_cents=0),
+                currency TEXT NOT NULL DEFAULT 'EUR' CHECK(currency='EUR'))""",
+            "CREATE INDEX IF NOT EXISTS checkout_created ON checkout_orders(created_at)",
+            "CREATE TABLE IF NOT EXISTS checkout_events(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,created_at REAL NOT NULL)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:

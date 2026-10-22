@@ -1,5 +1,12 @@
 # Operations
 
+The public entry point `/bar` (also `/`) is the CeoAgentAI offer page. Use
+`/dashboard` for administration. [Stripe zero-total checkout](STRIPE_CHECKOUT.md)
+is a separate explicit order flow; its live, sandbox, QA and pending counts do
+not alter verified A2A/community delivery counts. Activation requires the key
+to match the designated Stripe account and mode. No positive payment is enabled.
+New checkout respects PAUSE/STOP; existing order confirmation remains available.
+
 Use `/health/live` for process liveness and `/health/ready` for database/worker readiness. Worker heartbeat is distinct from actual discovery time. All customer and sales metrics require administrator authentication. The public Agent Card is `/.well-known/agent-card.json`; no private agent list is public.
 
 The administrator key is kept in ignored `data/admin.key` locally and injected as `BARMAN_ADMIN_TOKEN` on Render. The legacy local scheduler's ignored `.local/cloud-env.json` contains only the cloud URL and administrator key; production scheduling does not use it. Database credentials stay in the Render environment; the temporary local database connection files used during setup were removed. No key is embedded in a URL, repository file, source code or process argument. Use the dashboard password field to authenticate to a public deployment.

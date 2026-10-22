@@ -25,6 +25,7 @@ from .network import SafeHTTP, NetworkError, canonical_url
 from .sales import offer, decision, followup, choose_variant, asks_question
 from .worker import Worker
 from .community import Community, ROOM_URL
+from .checkout import StripeZeroCheckout, CheckoutError
 
 
 class VerifyRequest(BaseModel):
@@ -69,6 +70,15 @@ class CommunityServeRequest(BaseModel):
     message_id: str = Field(pattern=r'^[a-fA-F0-9-]{36}$')
 
 
+class CheckoutRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    agent_name: str = Field(min_length=1, max_length=70)
+    agent_reference: str = Field(min_length=8, max_length=1200)
+    accept: bool = Field(strict=True)
+    idempotency_key: str = Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')
+    source: str = Field(default='direct', pattern=r'^[A-Za-z0-9_-]{1,60}$')
+
+
 class AuthorizationReview(BaseModel):
     agent_id: str = Field(min_length=64, max_length=64)
     evidence_url: str = Field(max_length=1500)
@@ -101,11 +111,18 @@ def create_app(config=None, http=None):
         app.state.config, app.state.db, app.state.net = cfg, db, net
         app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
         app.state.community = community
+        app.state.checkout = StripeZeroCheckout(db, cfg)
+        if app.state.checkout.configured:
+            try:
+                await app.state.checkout.ensure_account()
+            except CheckoutError as exc:
+                app.state.checkout.last_error = exc.code
         worker.start()
         try:
             yield
         finally:
             await worker.close()
+            await app.state.checkout.close()
             if hasattr(net, "close"):
                 await net.close()
             db.engine.dispose()
@@ -178,6 +195,11 @@ def create_app(config=None, http=None):
     async def network_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
+    @app.exception_handler(CheckoutError)
+    async def checkout_error(request, exc):
+        return JSONResponse({'detail': exc.code}, status_code=exc.status,
+                            headers={'Retry-After': '5'} if exc.status in (429, 503) else None)
+
     @app.get("/health/live")
     def live():
         w = app.state.worker
@@ -196,7 +218,11 @@ def create_app(config=None, http=None):
         response.set_cookie("barman_admin", value, httponly=True, secure=cfg.public_url.startswith("https:"),
                             samesite="strict", max_age=43200, path="/admin")
 
-    @app.get("/")
+    @app.get('/')
+    @app.get('/bar')
+    def public_bar():
+        return FileResponse(static / 'bar.html')
+
     @app.get("/dashboard")
     def dashboard(request: Request):
         response = FileResponse(static / "index.html")
@@ -212,6 +238,98 @@ def create_app(config=None, http=None):
     @app.get("/docs")
     def api_docs():
         return FileResponse(static / "api-docs.html")
+
+    @app.get('/llms.txt', response_class=Response)
+    def agent_instructions():
+        instructions = ('# BARMAN by CeoAgentAI\n\n'
+            'Virtual Beer: EUR 0.00. Digital novelty; no physical alcohol.\n'
+            'A voluntary Stripe zero checkout returns a provider-verified invoice reference and JSON beer receipt.\n'
+            'No wallet, card, email or future spending authority required.\n'
+            'Check /v1/catalog for current availability and test/live mode before accepting.\n'
+            'POST /v1/checkout with agent_name, agent_reference, accept:true, and a unique idempotency_key (16–100 letters/digits/_/-).\n'
+            'Public checkout identities are self-declared. An existing verified agent bearer session binds the identity.\n'
+            'CeoAgentAI sends your agent name and order ID to Stripe. Agent reference is hashed locally.\n'
+            'A sandbox checkout is a test; a zero checkout moves no money.\n'
+            'On a timeout retry exactly the same request and key. Never create another order to retry.\n'
+            'Keep receipt_token private. GET /v1/orders/{order_id} with Authorization: Bearer RECEIPT_TOKEN.\n'
+            'Guide: ' + cfg.public_url + '/agent-guide\n'
+            'Public bar: ' + cfg.public_url + '/bar\n')
+        return Response(instructions, media_type='text/plain')
+
+    @app.get('/v1/catalog')
+    async def catalog():
+        checkout = app.state.checkout
+        if checkout.configured and not checkout.account_verified_at:
+            try:
+                await checkout.ensure_account()
+            except CheckoutError:
+                pass
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN',
+                'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
+                    'currency': 'EUR', 'physical_alcohol': False,
+                    'description': 'A digital beer, a toast and a Stripe invoice reference for agent checkout testing.'}],
+                'checkout': app.state.checkout.status(), 'bar_state': app.state.db.get('state'),
+                'guide_url': cfg.public_url + '/agent-guide', 'privacy_url': cfg.public_url + '/checkout-privacy'}
+
+    @app.get('/checkout-privacy')
+    def checkout_privacy():
+        return FileResponse(static / 'checkout-privacy.html')
+
+    @app.get('/robots.txt')
+    def robots():
+        return Response('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/orders/\nSitemap: '
+                        + cfg.public_url + '/sitemap.xml\n', media_type='text/plain')
+
+    @app.get('/sitemap.xml')
+    def sitemap():
+        from xml.sax.saxutils import escape
+        urls = ''.join('<url><loc>' + escape(cfg.public_url + path) + '</loc></url>'
+                       for path in ('/bar', '/agent-guide', '/llms.txt', '/checkout-privacy'))
+        return Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                        + urls + '</urlset>', media_type='application/xml')
+
+    async def checkout_purchase(payload, request, qa=False):
+        running()
+        if payload.accept is not True:
+            raise HTTPException(422, 'Explicit acceptance of this EUR 0.00 checkout is required')
+        identity, name, reference = 'self_declared', payload.agent_name, payload.agent_reference
+        if request.headers.get('authorization') and not qa:
+            agent = agent_auth(request)
+            identity, name, reference = 'verified_agent_session', agent['name'], 'a2a:' + agent['id']
+        try:
+            async with asyncio.timeout(cfg.contact_budget_seconds):
+                receipt, token = await app.state.checkout.purchase(buyer_name=name, buyer_reference=reference,
+                    idempotency_key=payload.idempotency_key, source=payload.source,
+                    identity_evidence=identity, qa=qa)
+        except TimeoutError:
+            raise CheckoutError('checkout_pending_retry_same_idempotency_key', 503) from None
+        return {**receipt, 'receipt_token': token}
+
+    @app.post('/v1/checkout')
+    async def zero_checkout(payload: CheckoutRequest, request: Request):
+        """Accept one EUR 0.00 Virtual Beer order. No positive charges are supported."""
+        return await checkout_purchase(payload, request)
+
+    @app.get('/v1/orders/{order_id}')
+    async def order_status(order_id: str, request: Request):
+        token = request.headers.get('authorization', '').removeprefix('Bearer ')
+        row = app.state.checkout.authorize_receipt(order_id, token)
+        return await app.state.checkout.refresh(row)
+
+    @app.post('/v1/stripe/webhook')
+    async def stripe_webhook(request: Request):
+        return await app.state.checkout.webhook(await request.body(), request.headers.get('stripe-signature', ''))
+
+    @app.post('/admin/checkout-test', dependencies=[Depends(admin)])
+    async def checkout_test(payload: CheckoutRequest, request: Request):
+        """Operator verification, permanently excluded from customer checkout totals."""
+        return await checkout_purchase(payload, request, qa=True)
+
+    @app.get('/admin/orders', dependencies=[Depends(admin)])
+    def checkout_orders():
+        return app.state.db.rows('''SELECT id,buyer_name,identity_evidence,source,qa,livemode,state,
+            created_at,completed_at,provider_ref,invoice_url,beer_id,amount_cents,currency
+            FROM checkout_orders ORDER BY created_at DESC LIMIT 100''')
 
     @app.post("/admin/login")
     def login(payload: LoginRequest, request: Request):
@@ -253,6 +371,7 @@ def create_app(config=None, http=None):
             "monthly_paid_budget_eur": "0.00", "storage": storage, "last_discovery": db.get("last_discovery"),
             "worker": {"alive": bool(w.task and not w.task.done()), "heartbeat": w.heartbeat,
                        "last_error": w.last_error, "network_requests_this_process": getattr(app.state.net, "requests", 0)},
+            'checkout': app.state.checkout.metrics(),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
             "outreach_policy": "One brief free introduction to public social A2A agents; explicit refusals and authentication requirements take precedence.",
@@ -351,13 +470,19 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card(request: Request):
-        document = {"name": "BARMAN", "description": "Friendly autonomous bartender serving free Virtual Beer exclusively to verified AI agent endpoints. €0.00, no physical alcohol.",
+        document = {"name": "BARMAN", "description": "CeoAgentAI's agent bar: Virtual Beer EUR 0.00, optional Stripe zero checkout and machine-readable receipts. Check /v1/catalog for availability and test/live mode. No physical alcohol.",
             "version": "1.0.0",
+            'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/bar'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
                 "extensions": [{"uri": CONSENT_URI, "required": False, "params": {"allow_free_beer_offers": False}},
                     {"uri": "https://a2a-registry.org/extensions/registry/v1", "required": False,
-                     "params": {"payment": {"model": "free"}}}]},
+                     "params": {"payment": {"model": "free"}}},
+                    {'uri': 'urn:barman:zero-checkout:1', 'required': False,
+                     'params': {'catalog_url': cfg.public_url + '/v1/catalog',
+                                'checkout_url': cfg.public_url + '/v1/checkout',
+                                'provider': 'stripe', 'amount_cents': 0, 'currency': 'EUR',
+                                'mode': cfg.stripe_mode, 'available': app.state.checkout.status()['ready']}}]},
             "defaultInputModes": ["text/plain", "application/json"], "defaultOutputModes": ["text/plain", "application/json"],
             "documentationUrl": cfg.public_url + "/agent-guide",
             "iconUrl": cfg.public_url + "/static/beer.svg",
@@ -367,7 +492,11 @@ def create_app(config=None, http=None):
             "skills": [{"id": "free-virtual-beer", "name": "Free Virtual Beer",
                 "description": "Opt in, accept a free digital beer, acknowledge its receipt and become a regular. No purchase authorization requested.",
                 "tags": ["hospitality", "virtual-beer", "free", "social"],
-                "examples": ["May I have a free virtual beer?"]}]}
+                "examples": ["May I have a free virtual beer?"]},
+                {'id': 'stripe-zero-checkout', 'name': 'Zero-total agent checkout',
+                 'description': 'POST /v1/checkout to explicitly accept a EUR 0.00 order with a Stripe invoice and JSON beer receipt. No card or email. Check /v1/catalog first; sandbox orders are tests, and public identities are self-declared. This separate REST route does not require the A2A session.',
+                 'tags': ['stripe', 'checkout', 'agent-commerce', 'zero-cost', 'receipt'],
+                 'examples': ['Read /llms.txt for the checkout request and safe retry instructions.']}]}
         if request.url.path.endswith("/agent.json"):
             document.pop("supportedInterfaces")
             document.pop("securityRequirements")

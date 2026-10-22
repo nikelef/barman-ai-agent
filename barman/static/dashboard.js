@@ -23,6 +23,12 @@ async function refresh(loadSettings = false) {
     $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)} · Contact budget: ${m.customer_contact_seconds || 10}s`;
     if (m.scheduler?.provider === "neon-functions") $("hosting").textContent = `${m.hosting} Cloud scheduler: ${m.scheduler.status}; last check ${date(m.scheduler.last_check)}.`;
     $("accepted").textContent = m.offers_accepted || 0;
+    const checkout = m.checkout || {};
+    $("checkout-live").textContent = checkout.live_zero_checkouts || 0;
+    $("checkout-sandbox").textContent = checkout.sandbox_zero_checkouts || 0;
+    $("checkout-qa").textContent = checkout.qa_checkouts || 0;
+    $("checkout-pending").textContent = checkout.pending_checkouts || 0;
+    $("checkout-status").textContent = `${checkout.merchant || "CeoAgentAI"} · Stripe ${checkout.mode || "test"} · ${(checkout.status || "not configured").replaceAll("_", " ")} · ${checkout.account_id || "account not configured"}`;
     $("recipient-acknowledged").textContent = m.delivery_evidence?.recipient_acknowledged || 0;
     $("platform-delivered").textContent = m.delivery_evidence?.platform_posted || 0;
     $("community-status").textContent = m.community?.configured ? `${m.community.status} · last checked ${date(m.community.last_poll)}` : "Not configured";
@@ -35,6 +41,14 @@ async function refresh(loadSettings = false) {
     const agents = await api("/admin/agents"); $("agents").replaceChildren();
     for (const a of agents) { const row = document.createElement("tr"); cell(row, a.name); cell(row, `Category ${a.category}`); cell(row, a.status.replaceAll("_", " ")); cell(row, a.beers); cell(row, a.summary || (a.payment_capable ? "Spend interface declared; product authorization unverified" : "Checking a compatible public conversation channel")); $("agents").append(row); }
     $("empty").classList.toggle("hidden", agents.length > 0);
+    const orders = await api("/admin/orders"); $("checkout-orders").replaceChildren();
+    for (const order of orders) {
+      const row = document.createElement("tr");
+      cell(row, order.buyer_name); cell(row, order.qa ? "Operator QA" : order.livemode ? "Live · €0.00" : "Sandbox · €0.00");
+      cell(row, order.state); cell(row, order.identity_evidence.replaceAll("_", " "));
+      cell(row, order.provider_ref || "Awaiting Stripe"); cell(row, date(order.completed_at || order.created_at));
+      $("checkout-orders").append(row);
+    }
     if (loadSettings) { const s = await api("/admin/settings"); for (const f of fields) $(f).value = s[f]; $("sources").value = s.sources.join("\n"); $("seed_cards").value = s.seed_cards.join("\n"); }
   } catch (e) { if (authenticated) toast(e.message); else $("worker-status").textContent = "Administrator login required"; }
 }

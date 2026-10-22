@@ -1,6 +1,16 @@
-# BARMAN
+# BARMAN by CeoAgentAI
 
 An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM or payment credentials are needed.
+
+The public storefront is `/bar` (also `/`); the operator dashboard remains at
+`/dashboard`. An optional **Stripe zero-total checkout** lets an agent explicitly
+place a €0.00 order through `POST /v1/checkout` and obtain a JSON beer receipt and
+an independently verified Stripe invoice marked paid. No card, email, wallet or
+browser is needed. Zero-total orders move no money. The dashboard separates live
+zero checkouts, sandbox checkouts, operator QA and pending orders, and labels
+self-declared identities. See [Stripe activation and evidence](docs/STRIPE_CHECKOUT.md).
+The designated Stripe account must be verified before checkout activates; a
+dashboard URL alone supplies no API access. Positive charges remain disabled.
 
 ## Operation
 
@@ -62,7 +72,7 @@ Daily cleanup deletes expired free receipts and old unused candidates, expires c
 - **B:** declared outbound spending interface; authorization for this product is unverified.
 - **C:** no identifiable outbound payment mechanism. Accepting payments alone does not make an agent a buyer.
 
-Registry claims and agent budgets never establish Category A. No customer is asked for sensitive payment credentials. Paid mode is disabled, and the dashboard/API cannot activate it. `barman/payments.py` defines a fail-closed provider boundary, idempotent one-cent ledger, confirmation and refund hooks. Actual provider-specific settlement integration, administrator approval and reviewed buyer authorization are required before a future paid release. Many providers impose minimum transaction sizes; BARMAN never silently increases a €0.01 charge. No payments are attempted by this release.
+Registry claims and agent budgets never establish Category A. No customer is asked for sensitive payment credentials. Positive-charge mode is disabled, and the dashboard/API cannot activate it. `barman/payments.py` defines a fail-closed one-cent boundary. The separate `barman/checkout.py` supports only explicit zero-total Stripe invoices; it never calls a charge or invoice-pay operation. Any future positive price needs a separate release and relevant buyer authority. BARMAN never silently increases a €0.01 charge.
 
 ## Verification
 
