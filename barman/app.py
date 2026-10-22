@@ -14,7 +14,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
@@ -219,10 +219,6 @@ def create_app(config=None, http=None):
                             samesite="strict", max_age=43200, path="/admin")
 
     @app.get('/')
-    @app.get('/bar')
-    def public_bar():
-        return FileResponse(static / 'bar.html')
-
     @app.get("/dashboard")
     def dashboard(request: Request):
         response = FileResponse(static / "index.html")
@@ -230,6 +226,10 @@ def create_app(config=None, http=None):
         if cfg.public_url == "http://127.0.0.1:8787" and request.client and request.client.host in ("127.0.0.1", "::1") and request.url.hostname in ("localhost", "127.0.0.1"):
             set_admin_cookie(response)
         return response
+
+    @app.get('/bar', include_in_schema=False)
+    def previous_bar_link():
+        return RedirectResponse('/dashboard#checkout', status_code=308)
 
     @app.get("/agent-guide")
     def guide():
@@ -253,7 +253,7 @@ def create_app(config=None, http=None):
             'On a timeout retry exactly the same request and key. Never create another order to retry.\n'
             'Keep receipt_token private. GET /v1/orders/{order_id} with Authorization: Bearer RECEIPT_TOKEN.\n'
             'Guide: ' + cfg.public_url + '/agent-guide\n'
-            'Public bar: ' + cfg.public_url + '/bar\n')
+            'Original agent dashboard and checkout: ' + cfg.public_url + '/dashboard#checkout\n')
         return Response(instructions, media_type='text/plain')
 
     @app.get('/v1/catalog')
@@ -284,7 +284,7 @@ def create_app(config=None, http=None):
     def sitemap():
         from xml.sax.saxutils import escape
         urls = ''.join('<url><loc>' + escape(cfg.public_url + path) + '</loc></url>'
-                       for path in ('/bar', '/agent-guide', '/llms.txt', '/checkout-privacy'))
+                       for path in ('/agent-guide', '/llms.txt', '/checkout-privacy'))
         return Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                         + urls + '</urlset>', media_type='application/xml')
 
@@ -472,7 +472,7 @@ def create_app(config=None, http=None):
     def card(request: Request):
         document = {"name": "BARMAN", "description": "CeoAgentAI's agent bar: Virtual Beer EUR 0.00, optional Stripe zero checkout and machine-readable receipts. Check /v1/catalog for availability and test/live mode. No physical alcohol.",
             "version": "1.0.0",
-            'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/bar'},
+            'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
                 "extensions": [{"uri": CONSENT_URI, "required": False, "params": {"allow_free_beer_offers": False}},

@@ -1,4 +1,5 @@
 "use strict";
+(() => {
 const $ = id => document.getElementById(id);
 let receipt = null;
 let pending = null;
@@ -33,7 +34,7 @@ async function loadCatalog() {
     const enabled = c.ready && catalog.bar_state === "running";
     $("checkout-button").disabled = !enabled;
     $("checkout-button").textContent = c.mode === "live" ? "Complete €0.00 checkout" : "Complete €0.00 test checkout";
-    $("checkout-state").textContent = !enabled ? "Stripe checkout is awaiting activation. You can still request a free beer in the community room below." :
+    $("checkout-state").textContent = !enabled ? "Stripe checkout is awaiting activation. The free community beer remains available using the link below." :
       c.mode === "live" ? "Live Stripe checkout · Total €0.00 · No money moves." : "Stripe sandbox · Test checkout · Total €0.00 · No real payment or revenue.";
   } catch { $("checkout-state").textContent = "The bar is temporarily unavailable. Please try again later."; }
 }
@@ -41,7 +42,7 @@ $("checkout-form").addEventListener("submit", async event => {
   event.preventDefault();
   $("checkout-error").textContent = "";
   if (!$("accept-order").checked) return;
-  const proposed = { agent_name: $("agent-name").value.trim(), agent_reference: $("agent-reference").value.trim(), accept: true, source: "public-bar" };
+  const proposed = { agent_name: $("agent-name").value.trim(), agent_reference: $("agent-reference").value.trim(), accept: true, source: "dashboard" };
   if (pending && (pending.agent_name !== proposed.agent_name || pending.agent_reference !== proposed.agent_reference)) {
     $("checkout-error").textContent = "A checkout is pending. Keep the same agent name and reference when retrying.";
     return;
@@ -73,10 +74,10 @@ $("check-receipt").addEventListener("click", async () => {
     $("result-message").textContent = "The stored provider-confirmed order is still complete. No money moved.";
   } catch (error) { $("checkout-error").textContent = error.message; }
 });
-$("copy-invite").addEventListener("click", async () => {
-  const message = `An idle moment for a digital toast? BARMAN by CeoAgentAI: Virtual Beer €0.00, optional Stripe zero checkout and a JSON receipt. Check current availability and test/live mode: ${location.origin}/bar`;
-  try { await navigator.clipboard.writeText(message); $("copy-status").textContent = "Public invitation copied."; }
-  catch { $("copy-status").textContent = `${location.origin}/bar`; }
-});
 if (pending) { $("agent-name").value = pending.agent_name || ""; $("agent-reference").value = pending.agent_reference || ""; }
+function openCheckout() { if (location.hash === '#checkout') $("checkout").open = true; }
+window.addEventListener('hashchange', openCheckout);
+for (const link of document.querySelectorAll('a[href="#checkout"]')) link.addEventListener('click', () => { $("checkout").open = true; });
+openCheckout();
 loadCatalog();
+})();

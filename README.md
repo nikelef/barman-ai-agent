@@ -2,8 +2,9 @@
 
 An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM or payment credentials are needed.
 
-The public storefront is `/bar` (also `/`); the operator dashboard remains at
-`/dashboard`. An optional **Stripe zero-total checkout** lets an agent explicitly
+The original agent dashboard is available at `/dashboard` (also `/`). Its
+checkout form is at `/dashboard#checkout`; no separate storefront or agent is
+deployed. An optional **Stripe zero-total checkout** lets an agent explicitly
 place a €0.00 order through `POST /v1/checkout` and obtain a JSON beer receipt and
 an independently verified Stripe invoice marked paid. No card, email, wallet or
 browser is needed. Zero-total orders move no money. The dashboard separates live

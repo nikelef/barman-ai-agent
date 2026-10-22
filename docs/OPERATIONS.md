@@ -1,8 +1,9 @@
 # Operations
 
-The public entry point `/bar` (also `/`) is the CeoAgentAI offer page. Use
-`/dashboard` for administration. [Stripe zero-total checkout](STRIPE_CHECKOUT.md)
-is a separate explicit order flow; its live, sandbox, QA and pending counts do
+The original BARMAN/CeoAgentAI dashboard is `/dashboard` (also `/`). Checkout
+is integrated into this dashboard at `#checkout`; old `/bar` links redirect
+there. [Stripe zero-total checkout](STRIPE_CHECKOUT.md) is an explicit order
+flow within the same agent; its live, sandbox, QA and pending counts do
 not alter verified A2A/community delivery counts. Activation requires the key
 to match the designated Stripe account and mode. No positive payment is enabled.
 New checkout respects PAUSE/STOP; existing order confirmation remains available.

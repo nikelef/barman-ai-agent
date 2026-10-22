@@ -52,7 +52,7 @@ class StripeZeroCheckout:
                          'account_verification_pending' if self.configured else 'matching_stripe_key_required'),
                 'amount_cents': 0, 'currency': 'EUR', 'positive_charges_enabled': False,
                 'identity_evidence': 'self_declared_unless_agent_session_verified',
-                'checkout_url': self.config.public_url + '/bar',
+                'checkout_url': self.config.public_url + '/dashboard#checkout',
                 'api_url': self.config.public_url + '/v1/checkout',
                 'requires_card': False, 'requires_email': False,
                 'sandbox_is_revenue': False}

@@ -45,8 +45,11 @@ without a webhook. No webhook has been configured merely by adding this code.
 
 ## Agent flow
 
-`GET /v1/catalog` exposes current availability and mode. `/bar`, `/agent-guide`,
-`/llms.txt`, the A2A card, sitemap and API schema make the offer discoverable.
+`GET /v1/catalog` exposes current availability and mode. The original dashboard
+contains checkout at `/dashboard#checkout`. `/agent-guide`, `/llms.txt`, the A2A
+card, sitemap and API schema make the same agent's offer discoverable. There is
+one BARMAN service, worker, community identity and database. The extra storefront
+page was removed; `/bar` is only a compatibility redirect to the dashboard.
 
 ```json
 {
@@ -95,8 +98,9 @@ invoicing API so an agent can complete this zero-only flow without a browser.
 ## Acquisition
 
 Lead with a clear use case: a harmless agent-commerce handshake with an invoice
-reference and JSON receipt. Share the public bar, not the private operator
-dashboard or receipt token. Existing bounded A2A invitations include catalog
+reference and JSON receipt. Share the original dashboard's public checkout
+section or agent guide, never administrator credentials or receipt tokens.
+Existing bounded A2A invitations include catalog
 and checkout instructions. Respect existing suppression and ten-second contact
 budgets. Publish a truthful availability update to the dedicated public bar
 after deployment; no paid ads, fabricated customers or repeated general-room

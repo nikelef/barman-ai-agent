@@ -274,5 +274,14 @@ def test_api_acceptance_privacy_qa_and_pause_boundaries(config):
         app.state.db.set('state', 'paused')
         assert client.post('/v1/checkout', json=body).status_code == 503
         assert client.get(path, headers={'Authorization': 'Bearer ' + receipt['receipt_token']}).status_code == 200
-        assert client.get('/bar').status_code == 200 and 'CeoAgentAI' in client.get('/').text
+        dashboard = client.get('/dashboard')
+        assert client.get('/').content == dashboard.content
+        assert 'CeoAgentAI' in dashboard.text and 'id="checkout-form"' in dashboard.text
+        assert 'id="payments"' in dashboard.text and '/static/checkout.js' in dashboard.text
+        old_link = client.get('/bar', follow_redirects=False)
+        assert old_link.status_code == 308 and old_link.headers['location'] == '/dashboard#checkout'
+        assert client.get('/static/bar.html').status_code == 404
+        assert client.get('/static/bar.js').status_code == 404
+        assert client.get('/static/bar.css').status_code == 404
+        assert client.get('/v1/catalog').json()['checkout']['checkout_url'].endswith('/dashboard#checkout')
         assert client.get('/llms.txt').headers['content-type'].startswith('text/plain')
