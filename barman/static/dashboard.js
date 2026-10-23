@@ -20,6 +20,13 @@ async function refresh(loadSettings = false) {
     for (const [k, v] of Object.entries(values)) $(k).textContent = v;
     $("actual-revenue").textContent = `€${m.revenue_eur || '0.00'}`;
     const commerce = m.commerce || {};
+    const pilot = m.diagnostics || {};
+    $('pilot-requests').textContent = pilot.requests || 0;
+    $('pilot-requesters').textContent = `${pilot.declared_requesters || 0} / ${pilot.pilot_request_target || 5}`;
+    $('pilot-actionable').textContent = pilot.actionable_previews || 0;
+    $('pilot-unblocked').textContent = pilot.requester_reported_unblocked || 0;
+    $('pilot-paid').textContent = pilot.confirmed_paid_reports || 0;
+    $('pilot-note').textContent = `Operator QA excluded: ${pilot.qa_requests || 0}. Feedback and identities are self-declared; neither proves a repair or payment. Free previews are kept for ${pilot.retention_days || 30} days. Findings: ${Object.entries(pilot.problems || {}).map(([k,v]) => `${k.replaceAll('_',' ')} ${v}`).join(' · ') || 'Awaiting submitted problems'}.`;
     $("paid-count").textContent = commerce.live_paid_orders || 0;
     $("paid-revenue").textContent = `€${((commerce.gross_received_cents || 0)/100).toFixed(2)} / €${((commerce.refunded_cents || 0)/100).toFixed(2)}`;
     $("paid-qa").textContent = `Operator QA: ${commerce.qa_orders || 0} · Sandbox orders: ${commerce.sandbox_orders || 0} · Pending: ${commerce.pending_orders || 0} · Refund reviews: ${commerce.refund_requests || 0}. Tests and unpaid checkout links are excluded from live customer receipts.`;
@@ -61,6 +68,14 @@ async function refresh(loadSettings = false) {
       $("checkout-orders").append(row);
     }
     const purchases = await api('/admin/purchases'); $('paid-orders-table').replaceChildren();
+    const problems = await api('/admin/diagnostics'); $('pilot-requests-table').replaceChildren();
+    for (const problem of problems) {
+      const row = document.createElement('tr');
+      cell(row, `${problem.buyer_name} · ${problem.qa ? 'Operator QA' : 'Self-declared requester'}`);
+      cell(row, `${problem.task} / ${problem.blocker}`); cell(row, `${problem.protocol} · ${problem.state}`);
+      cell(row, `€${(problem.budget_cents/100).toFixed(2)} · declaration only`);
+      cell(row, problem.feedback || 'Awaiting feedback'); $('pilot-requests-table').append(row);
+    }
     for (const purchase of purchases) {
       const row = document.createElement('tr');
       cell(row, purchase.buyer_name); cell(row, `${purchase.product_id.replaceAll('-', ' ')} · €${(purchase.amount_cents/100).toFixed(2)}`);

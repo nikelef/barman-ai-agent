@@ -29,8 +29,9 @@ PRODUCTS = {
 
 
 class PaidCommerce:
-    def __init__(self, db, config, provider, net):
+    def __init__(self, db, config, provider, net, diagnostics=None):
         self.db, self.config, self.provider, self.net = db, config, provider, net
+        self.diagnostics = diagnostics
 
     def catalog(self):
         ready = bool(self.config.stripe_paid_enabled and self.provider.status()['ready'])
@@ -69,6 +70,8 @@ class PaidCommerce:
             'amounts_are_before_provider_fees': True, 'amounts_include_applicable_tax': True, 'refunded_cents': row['refunded_cents'],
             'fulfillment': json.loads(row['fulfillment_json']) if row['fulfillment_json'] else None,
             'refund_requested': bool(row['refund_requested_at']),
+            'diagnostic_id': row.get('diagnostic_id') or None,
+            'delivery_scope': 'Prepared public integration diagnosis and reproducible requests' if row.get('prepared_report_json') else 'Original product description',
             'receipt_url': self.config.public_url + '/v1/purchases/' + row['id']}
 
     async def validate_target(self, value):
@@ -86,7 +89,8 @@ class PaidCommerce:
             raise CheckoutError('report_target_must_be_public_https_without_credentials_or_query', 422) from None
 
     async def create(self, *, product_id, expected_total_cents, buyer_name, buyer_reference,
-                     idempotency_key, accept, public_credit=False, target_url='', source='direct', qa=False):
+                     idempotency_key, accept, public_credit=False, target_url='', source='direct', qa=False,
+                     diagnostic_id='', diagnostic_token=''):
         if not self.config.stripe_paid_enabled:
             raise CheckoutError('paid_offers_not_enabled', 503)
         product = PRODUCTS.get(product_id)
@@ -101,27 +105,38 @@ class PaidCommerce:
         name = safe_name(buyer_name)
         buyer_hash = hashlib.sha256(buyer_reference.encode()).hexdigest()
         request_hash = hashlib.sha256((self.config.stripe_mode + ':' + buyer_hash + ':' + idempotency_key).encode()).hexdigest()
-        payload_hash = hashlib.sha256(json.dumps([product_id, expected_total_cents, name, public_credit,
-                                   target_url, source, qa], separators=(',', ':')).encode()).hexdigest()
+        payload = [product_id, expected_total_cents, name, public_credit, target_url, source, qa]
+        if diagnostic_id:
+            payload.append(diagnostic_id)
+        if (diagnostic_id or diagnostic_token) and product_id != 'integration-report':
+            raise CheckoutError('diagnostic_only_available_for_integration_report', 422)
+        payload_hash = hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
         existing = self.db.rows('SELECT * FROM paid_orders WHERE request_hash=:h', {'h': request_hash})
         if existing:
             row = existing[0]
             if row['payload_hash'] != payload_hash:
                 raise CheckoutError('idempotency_payload_mismatch')
         else:
+            prepared = ''
             if product_id == 'integration-report':
-                target_url = await self.validate_target(target_url)
+                if diagnostic_id and self.diagnostics:
+                    prepared, target_url = self.diagnostics.prepared_report(diagnostic_id, diagnostic_token, buyer_reference, target_url)
+                elif diagnostic_id or diagnostic_token:
+                    raise CheckoutError('diagnostic_access_required', 401)
+                else:
+                    target_url = await self.validate_target(target_url)
             elif target_url:
                 raise CheckoutError('target_url_only_available_for_integration_report', 422)
             identifier = 'buy_' + uuid.uuid4().hex
             with self.db.tx() as c:
                 inserted = c.execute(text('''INSERT INTO paid_orders(id,request_hash,payload_hash,buyer_hash,buyer_name,
-                    product_id,amount_cents,source,qa,livemode,created_at,public_credit,target_url)
-                    VALUES(:id,:h,:p,:b,:n,:product,:amount,:s,:q,:l,:t,:credit,:target)
+                    product_id,amount_cents,source,qa,livemode,created_at,public_credit,target_url,diagnostic_id,prepared_report_json)
+                    VALUES(:id,:h,:p,:b,:n,:product,:amount,:s,:q,:l,:t,:credit,:target,:diagnostic,:prepared)
                     ON CONFLICT(request_hash) DO NOTHING'''),
                     {'id': identifier, 'h': request_hash, 'p': payload_hash, 'b': buyer_hash, 'n': name,
                      'product': product_id, 'amount': expected_total_cents, 's': source, 'q': int(qa),
-                     'l': int(self.config.stripe_mode == 'live'), 't': now(), 'credit': int(public_credit), 'target': target_url})
+                     'l': int(self.config.stripe_mode == 'live'), 't': now(), 'credit': int(public_credit), 'target': target_url,
+                     'diagnostic': diagnostic_id, 'prepared': prepared})
                 if inserted.rowcount:
                     cap = c.execute(text('''INSERT INTO counters VALUES(:k,1) ON CONFLICT(key)
                         DO UPDATE SET value=counters.value+1 WHERE counters.value<100'''),
@@ -149,7 +164,7 @@ class PaidCommerce:
                     'line_items[0][price_data][unit_amount]': str(product['amount_cents']),
                     'line_items[0][price_data][tax_behavior]': 'inclusive',
                     'line_items[0][price_data][product_data][name]': product['name'],
-                    'line_items[0][price_data][product_data][description]': product['description'],
+                    'line_items[0][price_data][product_data][description]': ('Prepared public integration diagnosis: saved probe evidence, reproducible HTTP requests and targeted next steps. No server changes or guaranteed repair.' if row['prepared_report_json'] else product['description']),
                     'success_url': self.config.public_url + '/dashboard#purchase',
                     'cancel_url': self.config.public_url + '/dashboard#checkout',
                     'expires_at': str(int(row['created_at']) + 1800)}
@@ -267,7 +282,7 @@ class PaidCommerce:
                           '! Here is to useful work, friendly agents and a round of good company. 🍻',
                           'public_credit': bool(row['public_credit']), 'physical_alcohol': False}
             else:
-                result = await self.integration_report(row['target_url'])
+                result = json.loads(row['prepared_report_json']) if row.get('prepared_report_json') else await self.integration_report(row['target_url'])
             self.db.execute("""UPDATE paid_orders SET state='fulfilled',fulfilled_at=:t,fulfillment_json=:body
                 WHERE id=:id AND state='paid' AND fulfilled_at IS NULL""",
                 {'id': row['id'], 't': now(), 'body': json.dumps(result, ensure_ascii=False, separators=(',', ':'))})

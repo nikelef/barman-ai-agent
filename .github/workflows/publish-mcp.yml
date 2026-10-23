@@ -22,6 +22,8 @@ jobs:
           python - <<'PY'
           import json, time, urllib.request
           url = 'https://barman-ai-agent.onrender.com/mcp'
+          with open('server.json') as manifest:
+              expected_version = json.load(manifest)['version']
           body = json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call',
                              'params':{'name':'get_catalog','arguments':{}}}).encode()
           for attempt in range(18):
@@ -30,7 +32,7 @@ jobs:
                       headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'})
                   with urllib.request.urlopen(request, timeout=20) as response:
                       result = json.load(response)['result']['structuredContent']
-                  if result.get('version') == '1.1.0' and result['checkout']['ready']:
+                  if result.get('version') == expected_version and result['checkout']['ready']:
                       print('Original BARMAN MCP is ready.'); break
               except Exception:
                   pass

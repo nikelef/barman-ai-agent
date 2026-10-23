@@ -115,6 +115,14 @@ class Database:
                       (product_id='integration-report' AND amount_cents=500)),
                 CHECK(refunded_cents>=0 AND refunded_cents<=amount_cents))""",
             "CREATE INDEX IF NOT EXISTS paid_orders_created ON paid_orders(created_at)",
+            """CREATE TABLE IF NOT EXISTS diagnostic_requests(
+                id TEXT PRIMARY KEY,request_hash TEXT NOT NULL UNIQUE,payload_hash TEXT NOT NULL,
+                buyer_hash TEXT NOT NULL,buyer_name TEXT NOT NULL,target_url TEXT NOT NULL,protocol TEXT NOT NULL,
+                task TEXT NOT NULL,blocker TEXT NOT NULL,needed_result TEXT NOT NULL,budget_cents INTEGER NOT NULL,
+                qa INTEGER NOT NULL DEFAULT 0,created_at REAL NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
+                primary_issue TEXT NOT NULL DEFAULT '',report_json TEXT NOT NULL DEFAULT '',
+                feedback TEXT NOT NULL DEFAULT '',feedback_at REAL)""",
+            "CREATE INDEX IF NOT EXISTS diagnostic_created ON diagnostic_requests(created_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:
@@ -130,6 +138,11 @@ class Database:
             for name in ('evidence', 'external_ref'):
                 if name not in delivery_columns:
                     c.execute(text(f"ALTER TABLE deliveries ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
+            paid_columns = {r[1] for r in c.exec_driver_sql('PRAGMA table_info(paid_orders)')} if self.sqlite else {
+                r[0] for r in c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='paid_orders'"))}
+            for name in ('diagnostic_id', 'prepared_report_json'):
+                if name not in paid_columns:
+                    c.execute(text(f"ALTER TABLE paid_orders ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
             for k, v in DEFAULTS.items():
                 c.execute(text("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO NOTHING"), {"k": k, "v": json.dumps(v)})
             c.execute(text("INSERT INTO seen_agents SELECT id,verified_at FROM agents WHERE 1=1 ON CONFLICT(id) DO NOTHING"))
@@ -213,6 +226,9 @@ class Database:
                       {"t": t - self.get("delivery_retention_days") * 86400})
             c.execute(text("DELETE FROM agents WHERE beers=0 AND verified_at<:t AND id NOT IN (SELECT agent_id FROM deliveries)"), {"t": cutoff})
             c.execute(text("DELETE FROM suppression WHERE until_at<:t"), {"t": t})
+            c.execute(text("DELETE FROM diagnostic_requests WHERE created_at<:t"), {'t': t - 30*86400})
+            c.execute(text("DELETE FROM counters WHERE key LIKE 'diagnostic-day:%' AND key<:k"),
+                      {'k': 'diagnostic-day:' + str(int(t)//86400 - 30)})
             c.execute(text("DELETE FROM community_events WHERE until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM leases WHERE name LIKE 'community:%' AND until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'daily:%' AND key<:k"),

@@ -28,7 +28,7 @@ def test_mcp_initializes_lists_tools_orders_and_privately_retrieves(config):
         init = rpc(client, 'initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'fixture-client', 'version': '1'}})
         assert init['result']['serverInfo']['name'] == 'BARMAN by CeoAgentAI'
         tools = rpc(client, 'tools/list')['result']['tools']
-        assert {t['name'] for t in tools} == {'get_catalog', 'place_order', 'get_receipt'}
+        assert {t['name'] for t in tools} == {'get_catalog', 'place_order', 'get_receipt', 'diagnose_integration', 'report_diagnosis_feedback'}
         catalog = rpc(client, 'tools/call', {'name': 'get_catalog', 'arguments': {}})['result']
         assert not catalog.get('isError')
         assert 'paid_products' in catalog['structuredContent']

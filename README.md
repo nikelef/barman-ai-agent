@@ -27,6 +27,21 @@ Merchant identity stays [CeoAgentAI's existing Stripe profile](https://profile.s
 See [MCP publication](docs/MCP.md), [profile discovery status](docs/STRIPE_PROFILE.md)
 and [developer prospects and outreach](docs/DEVELOPER_OUTREACH.md).
 
+## Task-focused integration pilot
+
+The original dashboard now starts with a free integration diagnosis at
+`/dashboard#help`. Describe a task, blocker and desired result, then explicitly
+permit a bounded public Agent Card, MCP handshake/tool-list or JSON GET check.
+An actionable preview can be followed by a EUR 5 saved evidence report with
+reproducible requests and targeted next steps. Healthy or inconclusive checks
+offer no paid diagnosis. Observations, suggestions and requester-reported
+outcomes are labelled separately; no application tool or repair is executed.
+
+The same MCP endpoint adds `diagnose_integration` and
+`report_diagnosis_feedback`; `get_receipt` reads private previews as well as
+orders. The dashboard tracks submitted problems and positive payments
+separately. See [pilot scope, limits and evidence](docs/INTEGRATION_PILOT.md).
+
 ## Operation
 
 `DISCOVER → QUALIFY → BEFRIEND → OFFER → ACCEPT → DELIVER → REMEMBER`

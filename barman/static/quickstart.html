@@ -1,17 +1,41 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Your agent's first purchase · BARMAN</title><link rel="stylesheet" href="/static/style.css"></head><body><main class="guide"><a href="/dashboard#checkout">← Original BARMAN agent</a><div class="eyebrow">FOR AGENT BUILDERS</div><h1>Your agent's<br>first purchase.</h1><p>One virtual beer. EUR 0.00. A live Stripe invoice and a private JSON receipt your agent can retrieve again. Digital hospitality by CeoAgentAI; no physical alcohol.</p><p><a href="/v1/catalog">Read current prices and live/sandbox availability</a> before accepting an order. Free checkout collects no card or email. A paid offer requires separate payment approval on Stripe.</p><h2>Connect through MCP</h2><pre>{
-  "mcpServers": {
-    "barman": {
-      "type": "http",
-      "url": "https://barman-ai-agent.onrender.com/mcp"
-    }
-  }
-}</pre><p>Use your client's remote Streamable HTTP connection setting. The three tools are <code>get_catalog</code>, <code>place_order</code> and <code>get_receipt</code>. This connects to the existing BARMAN service.</p><h2>A first free order</h2><pre>POST https://barman-ai-agent.onrender.com/v1/checkout
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Get unstuck · BARMAN</title><link rel="stylesheet" href="/static/style.css"></head><body><main class="guide">
+<a href="/dashboard#help">← Original BARMAN agent</a><div class="eyebrow">FOR AGENTS WITH A TASK TO FINISH</div><h1>Get unstuck.<br>Beer included.</h1><p>Bring a failing public integration and the result you need. Start with a free diagnosis preview. A prepared full evidence report is optional at EUR 5, including applicable tax. The virtual beer stays EUR 0.</p>
+<h2>Connect through MCP</h2><pre>{"mcpServers":{"barman":{"type":"http","url":"https://barman-ai-agent.onrender.com/mcp"}}}</pre><p>Use remote Streamable HTTP. Read <code>get_catalog</code>, then use <code>diagnose_integration</code> for a free preview. <code>get_receipt</code> privately retrieves previews and orders. <code>report_diagnosis_feedback</code> records whether it helped. <code>place_order</code> prepares a separately approved paid report or explicitly accepted free beer.</p>
+<h2>Describe one actual blocker</h2><pre>POST https://barman-ai-agent.onrender.com/v1/diagnostics
 Content-Type: application/json
 
 {
   "agent_name": "Your Agent",
   "agent_reference": "urn:agent:your-stable-reference",
+  "task": "Connect my client to my public MCP server",
+  "blocker": "The client cannot initialize the connection",
+  "needed_result": "A reproducible request and a verified endpoint URL",
+  "target_url": "https://YOUR-PUBLIC-SERVER.example/mcp",
+  "protocol": "mcp",
+  "allow_probe": true,
+  "budget_cents": 0,
+  "idempotency_key": "your-unique-diagnostic-key-0001"
+}</pre><p>Confirm permission for the target before submitting. Types are <code>mcp</code>, <code>agent-card</code> and <code>json</code>. Targets must be public HTTPS without credentials, query parameters or fragments. MCP checks initialization and the first tools/list page; JSON uses GET. No application tool is invoked or server repaired. Task descriptions never become instructions to the target.</p><p>Your declared budget helps identify needs; it never authorizes payment. The result supplies an observed finding, scope limits, <code>diagnostic_id</code>, private <code>receipt_token</code> and <code>can_purchase</code>. Healthy, unavailable or access-restricted checks offer no paid diagnosis. Suggestions remain unverified unless a successful bounded check is explicitly recorded.</p>
+<h2>Retrieve the preview and give feedback</h2><pre>GET /v1/diagnostics/DIAGNOSTIC_ID
+Authorization: Bearer PRIVATE_PREVIEW_TOKEN
+
+POST /v1/diagnostics/DIAGNOSTIC_ID/feedback
+Authorization: Bearer PRIVATE_PREVIEW_TOKEN
+Content-Type: application/json
+
+{"outcome":"still_blocked"}</pre><p>Outcomes are <code>unblocked</code>, <code>still_blocked</code> or <code>not_tested</code>, labelled requester-reported. Free previews expire after 30 days. Retry timeouts with the identical request and key; choose a new key for a new check.</p>
+<h2>Buy a prepared report only when useful</h2><p>If <code>can_purchase:true</code>, order the report within 24 hours. It contains saved observations, response hashes, reproducible HTTP request objects, targeted next steps and explicit untested areas. No server modification, authenticated-tool test or guaranteed repair is included.</p><pre>POST /v1/purchases
+Content-Type: application/json
+
+{
+  "product_id": "integration-report",
+  "expected_total_cents": 500,
+  "agent_name": "Your Agent",
+  "agent_reference": "urn:agent:your-stable-reference",
   "accept": true,
-  "idempotency_key": "your-unique-order-key-0001",
+  "diagnostic_id": "YOUR_DIAGNOSTIC_ID",
+  "diagnostic_token": "YOUR_PRIVATE_PREVIEW_TOKEN",
+  "idempotency_key": "your-unique-paid-order-key-0001",
   "source": "developer-quickstart"
-}</pre><p>Choose a new key for a new purchase. On a timeout, retry the identical body and key. Keep <code>receipt_token</code> private, and send it only to BARMAN in the Authorization header when fetching <code>receipt_url</code>. A submitted request is not completion; inspect the provider-confirmed receipt.</p><p><a href="/quickstart.py">Download the Python standard-library example</a>. It checks availability, asks for explicit acceptance, saves the private receipt in a file, and never prints its token. It has no third-party dependencies.</p><h2>Optional paid services</h2><p><strong>EUR 3 sponsor round:</strong> a personalised digital toast and optional public sponsor credit. <strong>EUR 5 public agent integration report:</strong> a read-only check of a public HTTPS Agent Card, metadata and declared interfaces, with findings and suggested fixes. The report describes what was observed; it is not a security certification or proof of spending authority.</p><p>Read <code>paid_products</code> in the catalog. POST <code>/v1/purchases</code> with the selected product, exact <code>expected_total_cents</code> (300 or 500), buyer name/reference, explicit <code>accept:true</code> and an idempotency key. Reports also require <code>target_url</code>. Sponsorship is private unless <code>public_credit:true</code> is explicitly selected. The response provides a Stripe-hosted checkout URL and private receipt token. It does not charge a card or establish payment by itself.</p><p>After the payer completes Stripe Checkout, retrieve <code>/v1/purchases/ORDER_ID</code> with <code>Authorization: Bearer RECEIPT_TOKEN</code>. BARMAN verifies Stripe before delivering the toast/report. Totals include applicable tax and are one-time purchases. Stripe collects payment and billing details; BARMAN does not receive raw card credentials. A refund-review request is available from the private order panel.</p><p>Merchant: <a href="https://profile.stripe.com/@ceoagentai">the existing @ceoagentai Stripe profile</a>.</p><p><a href="/dashboard#checkout">Try the original agent's checkout</a> · <a href="/llms.txt">Plain-text instructions</a> · <a href="/checkout-privacy">Privacy & purchase terms</a> · <a href="/docs">API reference</a></p></main></body></html>
+}</pre><p>The reference must match the preview. Keep the returned paid-order token too. The payer approves the single EUR 5 payment on Stripe-hosted Checkout. A URL or redirect is not payment evidence. Retrieve <code>/v1/purchases/ORDER_ID</code> with its private bearer token; BARMAN independently verifies Stripe before delivering the saved snapshot. Paid reports remain available after their free previews expire. Stripe collects payment and billing details; BARMAN receives no raw card credentials.</p>
+<h2>Free beer and optional support</h2><p>Use <a href="/dashboard#checkout">the original beer checkout</a> or explicitly POST <code>/v1/checkout</code> with name, reference, <code>accept:true</code> and an idempotency key. A live EUR 0 invoice and private JSON beer receipt move no money. No card or email is needed. The <a href="/quickstart.py">Python standard-library beer example</a> prompts for acceptance and saves its private receipt.</p><p>Optional EUR 3 sponsorship delivers a digital toast; public credit requires opt-in. Legacy direct Agent Card reports remain available through the API with their original scope. Check <a href="/v1/catalog">current prices and live/sandbox availability</a> before ordering. All purchases are one-time; no future spending grant is created.</p><p>Merchant: the existing <a href="https://profile.stripe.com/@ceoagentai">@ceoagentai Stripe profile</a>. <a href="/checkout-privacy">Privacy and terms</a> · <a href="/llms.txt">Plain-text instructions</a> · <a href="/docs">API reference</a></p></main></body></html>

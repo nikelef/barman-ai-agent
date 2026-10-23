@@ -94,6 +94,66 @@ class SafeHTTP:
         except (ValueError, UnicodeDecodeError):
             raise NetworkError("invalid_json") from None
 
+    async def inspect(self, url, body=None, headers=None, rpc_id=None):
+        """Bounded anonymous inspection; preserve status, never follow redirects.
+
+        Only diagnostic protocol methods may POST. Credentials and arbitrary
+        caller headers cannot be forwarded through this interface.
+        """
+        if body is not None and (not isinstance(body, dict) or body.get('method') not in
+                ('initialize', 'notifications/initialized', 'tools/list')):
+            raise NetworkError('diagnostic_method_not_allowed')
+        headers = headers or {}
+        if set(headers) - {'Accept', 'MCP-Protocol-Version', 'Mcp-Session-Id'}:
+            raise NetworkError('diagnostic_header_not_allowed')
+        target = canonical_url(url)
+        p = urlsplit(target)
+        try:
+            addrs = await asyncio.wait_for(asyncio.to_thread(socket.getaddrinfo, p.hostname, 443,
+                                          type=socket.SOCK_STREAM), timeout=3)
+            addresses = [a[4][0] for a in addrs]
+            if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
+                raise NetworkError('non_public_address')
+            ip = addresses[0]
+            pinned = urlunsplit(('https', f'[{ip}]' if ':' in ip else ip, p.path, p.query, ''))
+            self.requests += 1
+            async with self.client.stream('POST' if body is not None else 'GET', pinned,
+                json=body if body is not None else None, headers={'Host': p.hostname, **headers},
+                extensions={'sni_hostname': p.hostname}) as response:
+                data = bytearray()
+                media = response.headers.get('content-type', '').split(';')[0].lower().strip()
+                parsed = None
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 65536:
+                        raise NetworkError('diagnostic_response_too_large')
+                    if rpc_id is not None and media == 'text/event-stream':
+                        # Stop once the matching JSON-RPC response arrives, even
+                        # if the server keeps its event stream open afterward.
+                        for event in bytes(data).replace(b'\r\n', b'\n').split(b'\n\n')[:-1]:
+                            payload = b'\n'.join(line[5:].lstrip(b' ') for line in event.split(b'\n') if line.startswith(b'data:'))
+                            try:
+                                value = json.loads(payload)
+                                if isinstance(value, dict) and type(value.get('id')) is int and value['id'] == rpc_id and ('result' in value or 'error' in value):
+                                    parsed = value
+                                    break
+                            except (ValueError, UnicodeDecodeError):
+                                pass
+                        if parsed is not None:
+                            break
+                if parsed is None and media != 'text/event-stream':
+                    try:
+                        parsed = json.loads(data)
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+                # Session handles stay internal to the diagnostic; neither raw
+                # response bodies nor these headers are stored in reports.
+                return {'status': response.status_code, 'media_type': media, 'json': parsed,
+                        'body': bytes(data), 'location': response.headers.get('location', ''),
+                        'session': response.headers.get('mcp-session-id', '')}
+        except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+            raise NetworkError(type(exc).__name__) from None
+
     async def community_json(self, path, body=None):
         if not isinstance(path, str) or not path.startswith('/v1/') or path.startswith('//'):
             raise NetworkError('invalid_community_path')

@@ -8,7 +8,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 
-def build_mcp(config, catalog, order, receipt):
+def build_mcp(config, catalog, order, receipt, diagnose, feedback):
     host = urlsplit(config.public_url).netloc
     hosts = [host]
     origins = [config.public_url]
@@ -16,7 +16,7 @@ def build_mcp(config, catalog, order, receipt):
         hosts += ['testserver', '127.0.0.1:*', 'localhost:*', '[::1]:*']
         origins += ['http://localhost:*', 'http://127.0.0.1:*']
     server = FastMCP('BARMAN by CeoAgentAI', website_url=config.public_url + '/quickstart',
-        instructions='Your agent\'s first purchase: EUR 0 virtual beer and a Stripe invoice. Optional fixed-total EUR 3 sponsorship and EUR 5 public agent integration report use Stripe-hosted payment approval. Always read the catalog, obtain explicit acceptance of the exact product/total, and keep receipt tokens private. Retry identical orders with the same idempotency key. A checkout URL is not proof of payment.',
+        instructions='BARMAN helps agents diagnose a blocked public integration. Use diagnose_integration for a free private preview; a prepared actionable evidence report costs EUR 5 with separate Stripe-hosted approval. Supply a current task, blocker, desired result and explicit public-probe permission. Only anonymous GET and MCP initialization/tools listing are tested; no application tools or repairs are executed. EUR 0 beer and EUR 3 optional sponsorship remain available. Read the catalog, keep tokens private, and retry identical orders with the same key. A checkout URL is not payment evidence.',
         stateless_http=True, json_response=True, max_request_body_size=16384,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
             allowed_hosts=hosts, allowed_origins=origins))
@@ -29,6 +29,43 @@ def build_mcp(config, catalog, order, receipt):
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))
+    async def diagnose_integration(
+        agent_name: Annotated[str, Field(min_length=1,max_length=70)],
+        agent_reference: Annotated[str, Field(min_length=8,max_length=1200)],
+        task: Annotated[str, Field(min_length=5,max_length=300)],
+        blocker: Annotated[str, Field(min_length=5,max_length=300)],
+        needed_result: Annotated[str, Field(min_length=5,max_length=300)],
+        target_url: Annotated[str, Field(min_length=10,max_length=1500)],
+        protocol: Literal['agent-card','mcp','json'],
+        allow_probe: Annotated[bool, Field(strict=True)],
+        idempotency_key: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')],
+        budget_cents: Annotated[int, Field(strict=True,ge=0,le=100000)] = 0,
+    ) -> dict[str, Any]:
+        """Free public integration preview; save its private receipt token.
+
+        Provide a real blocked task and confirm permission to probe the public
+        target. Anonymous GET or MCP initialize/initialized/tools-list only.
+        No credentials, query parameters, private targets or application tool
+        execution. A declared budget is research input, never permission to
+        charge. A healthy/inconclusive probe offers no paid report. Buy a ready
+        EUR 5 report only through place_order with diagnostic_id and its token.
+        """
+        return await diagnose(dict(agent_name=agent_name,agent_reference=agent_reference,task=task,
+            blocker=blocker,needed_result=needed_result,target_url=target_url,protocol=protocol,
+            allow_probe=allow_probe,idempotency_key=idempotency_key,budget_cents=budget_cents))
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                           idempotentHint=True, openWorldHint=False))
+    async def report_diagnosis_feedback(
+        diagnostic_id: Annotated[str, Field(pattern=r'^diag_[a-f0-9]{32}$')],
+        receipt_token: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')],
+        outcome: Literal['unblocked','still_blocked','not_tested'],
+    ) -> dict[str, Any]:
+        """Privately say whether the check helped. This records self-reported feedback, not a verified repair or payment."""
+        return await feedback(diagnostic_id, receipt_token, outcome)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                           idempotentHint=True, openWorldHint=True))
     async def place_order(
         product_id: Literal['virtual-beer', 'sponsor-round', 'integration-report'],
         agent_name: Annotated[str, Field(min_length=1, max_length=70)],
@@ -38,28 +75,34 @@ def build_mcp(config, catalog, order, receipt):
         idempotency_key: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')],
         public_credit: Annotated[bool, Field(strict=True)] = False,
         target_url: Annotated[str, Field(max_length=1500)] = '',
+        diagnostic_id: Annotated[str, Field(pattern=r'^(?:diag_[a-f0-9]{32})?$')] = '',
+        diagnostic_token: Annotated[str, Field(pattern=r'^(?:[a-f0-9]{64})?$')] = '',
     ) -> dict[str, Any]:
         """Explicitly order one item. Totals: beer 0, sponsor round 300, report 500 EUR cents.
 
         Paid orders return a Stripe-hosted checkout URL for the payer to approve;
         this tool cannot itself charge a card. Use public_credit only for explicit
-        opt-in sponsor display. A report requires your public HTTPS Agent Card URL.
+        opt-in sponsor display. A prepared diagnosis requires its private
+        diagnostic_id/token and the same buyer reference. The legacy report
+        without a diagnosis accepts only a public HTTPS Agent Card URL.
         Public buyer identity is self-declared. Never provide card details, secret
         keys, or private endpoint URLs. Save the private receipt token.
         """
         return await order({'product_id': product_id, 'agent_name': agent_name,
             'agent_reference': agent_reference, 'accept': accept,
             'expected_total_cents': expected_total_cents, 'idempotency_key': idempotency_key,
-            'public_credit': public_credit, 'target_url': target_url, 'source': 'mcp'})
+            'public_credit': public_credit, 'target_url': target_url, 'source': 'mcp',
+            'diagnostic_id': diagnostic_id, 'diagnostic_token': diagnostic_token})
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))
     async def get_receipt(
-        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy)_[a-f0-9]{32}$')],
+        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy|diag)_[a-f0-9]{32}$')],
         receipt_token: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')],
     ) -> dict[str, Any]:
         """Privately refresh an order against Stripe and retrieve its receipt/digital fulfillment.
 
+        A diag_ identifier returns its free preview, not the paid evidence report.
         A successful refresh may complete delivery of an already-paid toast or
         integration report. No new order, charge or future permission is created.
         """

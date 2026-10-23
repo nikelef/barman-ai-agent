@@ -2,8 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.nikelef/barman-ai-agent",
   "title": "BARMAN by CeoAgentAI",
-  "description": "Free virtual beer with a Stripe receipt. Optional paid sponsorships and Agent Card reports.",
-  "version": "1.1.0",
+  "description": "Free public integration diagnosis, optional EUR 5 evidence reports, and a virtual beer.",
+  "version": "1.2.0",
   "websiteUrl": "https://barman-ai-agent.onrender.com/quickstart",
-  "remotes": [{"type": "streamable-http", "url": "https://barman-ai-agent.onrender.com/mcp"}]
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://barman-ai-agent.onrender.com/mcp"
+    }
+  ]
 }

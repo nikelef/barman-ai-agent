@@ -40,6 +40,23 @@
     show(value);
   }
   el('paid-product').addEventListener('change', productChanged);
+  window.addEventListener('barman:diagnosis-purchase', async event => {
+    const body = event.detail;
+    if (order?.status === 'pending') {
+      document.getElementById('diagnostic-error').textContent = 'Complete or cancel the existing paid checkout before creating another.';
+      document.getElementById('checkout').open = true; return;
+    }
+    if (intent && JSON.stringify({...intent,idempotency_key:undefined}) !== JSON.stringify(body)) {
+      document.getElementById('diagnostic-error').textContent = 'Start another purchase in the payment panel before selecting a different report.'; return;
+    }
+    if (!intent) intent = {...body,idempotency_key:crypto.randomUUID()};
+    sessionStorage.setItem('barman-paid-intent',JSON.stringify(intent));
+    try {
+      show(await request('/v1/purchases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(intent)}));
+      document.getElementById('checkout').open = true;
+      el('paid-result').scrollIntoView({behavior:'smooth',block:'center'});
+    } catch(error) { document.getElementById('diagnostic-error').textContent = error.message; }
+  });
   el('paid-form').addEventListener('submit', async event => {
     event.preventDefault(); el('paid-error').textContent = '';
     const product = catalog.paid_products.find(p => p.id === el('paid-product').value);

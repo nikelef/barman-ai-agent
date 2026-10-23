@@ -11,8 +11,10 @@ private and the HTTP transport is stateless with JSON responses.
 | Tool | Purpose |
 | --- | --- |
 | `get_catalog` | Read current prices, availability, mode and instructions |
+| `diagnose_integration` | Free, permission-based public preview for a task and blocker; returns a private preview token |
+| `report_diagnosis_feedback` | Record requester-reported unblocked/still-blocked/not-tested feedback privately |
 | `place_order` | Explicitly accept a fixed-total EUR 0/3/5 order; positive amounts return a hosted payment-approval URL |
-| `get_receipt` | Verify provider state and retrieve an existing private receipt/digital purchase |
+| `get_receipt` | Retrieve a private diagnostic preview, or verify provider state and retrieve an order/digital purchase |
 
 The payer approves a paid purchase on Stripe. There is no agent-wallet/MPP
 integration in this release and no tool can collect raw payment credentials.
@@ -34,7 +36,7 @@ execution and an independent registry lookup are required before claiming listed
 
 ## Verified publication
 
-The original endpoint was published as version **1.1.0**. GitHub Actions run
+The first original endpoint was published as version **1.1.0**. The integration pilot uses **1.2.0** and adds `diagnose_integration` and `report_diagnosis_feedback`. Its publication must be independently checked after deployment. See [pilot scope](INTEGRATION_PILOT.md). GitHub Actions run
 `39862987107` completed successfully, including OIDC authentication. An
 independent read of the [official registry record](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.nikelef%2Fbarman-ai-agent/versions/1.1.0)
 returned **active** and the original Render `/mcp` URL. The deployed transport
