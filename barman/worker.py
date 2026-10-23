@@ -70,9 +70,10 @@ def contact_error_code(error):
 
 
 class Worker:
-    def __init__(self, db, http, discovery, delivery, community=None):
+    def __init__(self, db, http, discovery, delivery, community=None, intelligence=None):
         self.db, self.http, self.discovery, self.delivery = db, http, discovery, delivery
         self.community = community
+        self.intelligence = intelligence
         self.stop_event = asyncio.Event()
         self.wakeup = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -171,7 +172,17 @@ class Worker:
         self.db.inc("offers_sent")
         state = decision(text, data, offer_id)
         if state == "hesitant" and asks_question(text) and deadline - time.monotonic() >= 2:
-            text, data, context2, task2 = unpack(await self.send(agent, followup(text),
+            reply = followup(text)
+            remaining = deadline - time.monotonic()
+            if self.intelligence and self.intelligence.configured and remaining > 3:
+                answer = await self.intelligence.reply(text, channel='a2a-outbound',
+                    history=[{'role': 'assistant', 'content': offer(agent, variant, self.db.get('tagline'))}],
+                    timeout=min(5, remaining - 2))
+                if answer['ai_used']:
+                    reply = answer['reply']
+            if deadline - time.monotonic() < 1:
+                return
+            text, data, context2, task2 = unpack(await self.send(agent, reply,
                    {"offer_id": offer_id, "price": "0.00"}, context, task))
             context, task = context2 or context, task2 or task
             state = decision(text, data, offer_id)
@@ -253,6 +264,8 @@ class Worker:
         # Keep a process heartbeat in memory. No SQL polling holds free Postgres awake.
         deadline = time.monotonic() + delay
         while not self.stop_event.is_set():
+            if self.intelligence:
+                self.intelligence.prune()  # RAM only; no SQL, network or inference while idle.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return

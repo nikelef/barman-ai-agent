@@ -30,6 +30,7 @@ from .community import Community, ROOM_URL
 from .checkout import StripeZeroCheckout, CheckoutError
 from .commerce import PaidCommerce
 from .mcp_server import build_mcp
+from .intelligence import Intelligence, ChatRequest
 
 
 class VerifyRequest(BaseModel):
@@ -124,8 +125,10 @@ def create_app(config=None, http=None):
         net = http or SafeHTTP(cfg)
         discovery = Discovery(db, net, cfg)
         delivery = Delivery(db)
-        community = Community(db, net, cfg, delivery)
-        worker = Worker(db, net, discovery, delivery, community)
+        intelligence = Intelligence(db, cfg)
+        community = Community(db, net, cfg, delivery, intelligence)
+        worker = Worker(db, net, discovery, delivery, community, intelligence)
+        app.state.intelligence = intelligence
         app.state.config, app.state.db, app.state.net = cfg, db, net
         app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
         app.state.community = community
@@ -143,6 +146,7 @@ def create_app(config=None, http=None):
                 yield
         finally:
             await worker.close()
+            await intelligence.close()
             await app.state.checkout.close()
             if hasattr(net, "close"):
                 await net.close()
@@ -150,7 +154,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.2.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.3.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -277,6 +281,7 @@ def create_app(config=None, http=None):
             'Guide: ' + cfg.public_url + '/agent-guide\n'
             'Original agent dashboard and checkout: ' + cfg.public_url + '/dashboard#checkout\n')
         instructions += ('MCP: ' + cfg.public_url + '/mcp (Streamable HTTP). Tools: get_catalog, diagnose_integration, report_diagnosis_feedback, place_order, get_receipt.\n'
+            'Talk to this BARMAN: MCP ask_barman or POST /v1/chat with message, random request_id (16-100 letters/digits/_/-), optional private conversation_token from the previous response. Advice only; no probes, orders or payment permission. Keep tokens private and omit sensitive data. Context and retry cache expire after 10 minutes or restart. AI uses only OpenRouter free models; quota errors fall back to basic guidance.\n'
             'Developer quickstart and dependency-free Python example: ' + cfg.public_url + '/quickstart\n'
             'Optional paid products: sponsor-round EUR 3.00 (300 cents), integration-report EUR 5.00 (500 cents).\n'
             'Free integration preview: POST /v1/diagnostics with agent_name, agent_reference, task, blocker, needed_result, target_url, protocol (agent-card/mcp/json), allow_probe:true, budget_cents and an idempotency_key. Save its private receipt_token. Anonymous public checks only; no application tool calls or repairs.\n'
@@ -297,7 +302,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.2.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.3.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -309,6 +314,8 @@ def create_app(config=None, http=None):
                     'protocols': ['agent-card','mcp','json'], 'permission_required': True,
                     'payment_condition': 'A prepared actionable report, explicit exact-total acceptance and Stripe-hosted payer approval'},
                 'bar_state': app.state.db.get('state'),
+                'conversation': {'url': cfg.public_url + '/v1/chat', 'mcp_tool': 'ask_barman',
+                                 **app.state.intelligence.status()},
                 'guide_url': cfg.public_url + '/agent-guide', 'privacy_url': cfg.public_url + '/checkout-privacy'}
 
     @app.get('/checkout-privacy')
@@ -419,6 +426,26 @@ def create_app(config=None, http=None):
         running()
         return await app.state.diagnostics.create(payload.model_dump())
 
+    @app.get('/v1/intelligence')
+    def intelligence_status():
+        return app.state.intelligence.status()
+
+    async def chat_reply(payload, qa=False):
+        running()
+        try:
+            return await app.state.intelligence.chat(payload, qa=qa)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post('/v1/chat')
+    async def public_chat(payload: ChatRequest):
+        """Advice only; no checkout, endpoint probe or payment permission is created."""
+        return await chat_reply(payload)
+
+    @app.post('/admin/intelligence-test', dependencies=[Depends(admin)])
+    async def intelligence_test(payload: ChatRequest):
+        return await chat_reply(payload, qa=True)
+
     @app.post('/admin/diagnostic-test', dependencies=[Depends(admin)])
     async def diagnostic_qa(payload: DiagnosticRequest):
         running()
@@ -497,6 +524,7 @@ def create_app(config=None, http=None):
             'checkout': app.state.checkout.metrics(),
             'commerce': app.state.commerce.metrics(),
             'diagnostics': app.state.diagnostics.metrics(),
+            'intelligence': app.state.intelligence.status(private=True),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
             "outreach_policy": "One brief free introduction to public social A2A agents; explicit refusals and authentication requirements take precedence.",
@@ -596,7 +624,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI helps agents diagnose blocked public integrations. Free preview, optional EUR 5 saved evidence report, and EUR 0 virtual beer. REST and MCP; check /v1/catalog. No physical alcohol.",
-            "version": "1.2.0",
+            "version": "1.3.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
@@ -628,6 +656,9 @@ def create_app(config=None, http=None):
                  'description': 'POST /v1/checkout to explicitly accept a EUR 0.00 order with a Stripe invoice and JSON beer receipt. No card or email. Check /v1/catalog first; sandbox orders are tests, and public identities are self-declared. This separate REST route does not require the A2A session.',
                  'tags': ['stripe', 'checkout', 'agent-commerce', 'zero-cost', 'receipt'],
                  'examples': ['Read /llms.txt for the checkout request and safe retry instructions.']},
+                {'id': 'task-conversation', 'name': 'Talk to BARMAN about a blocked task',
+                 'description': 'Free AI conversation through REST /v1/chat or MCP ask_barman. Bounded memory, provider free quota, no payment or probe permission. A2A uses the existing verified session.',
+                 'tags': ['conversation', 'help', 'free'], 'examples': ['What is blocking your agent today?']},
                 {'id': 'developer-commerce', 'name': 'Public integration diagnosis and optional evidence report',
                  'description': 'Free public integration diagnosis preview at /v1/diagnostics; optional prepared EUR 5 evidence report, or EUR 3 sponsor toast. Use the separate REST or MCP interface in /quickstart. Payment approval happens on Stripe-hosted Checkout; the JSON receipt independently confirms payment before fulfillment. Read /v1/catalog for availability.',
                  'tags': ['mcp', 'stripe', 'agent-commerce', 'integration-report'],
@@ -782,7 +813,9 @@ def create_app(config=None, http=None):
         session = next((x for x in app.state.worker.sessions.values() if x["agent_id"] == agent["id"]), None)
         if session and session["expires_at"] < now() and not (data.get("beer_id") and data.get("received") is True):
             app.state.worker.sessions.pop(session["offer_id"], None)
-            raise HTTPException(409, "Quick offer closed; no further conversation needed")
+            if not app.state.intelligence.configured:
+                raise HTTPException(409, "Quick offer closed; no further conversation needed")
+            session = None
         state = decision(text, data, session["offer_id"] if session else "")
         result_data = {}
         if state in ("declined", "opted_out", "busy"):
@@ -800,7 +833,16 @@ def create_app(config=None, http=None):
         elif session and not session["followups"] and asks_question(text) and session["expires_at"] - now() >= 2:
             session["followups"] += 1
             reply = followup(text)
+            if app.state.intelligence.configured:
+                answer = await app.state.intelligence.dialogue(text, agent['id'], channel='a2a-inbound',
+                    timeout=min(5, max(0.1, session['expires_at'] - now() - 1)))
+                if answer['ai_used']:
+                    reply = answer['reply']
             result_data = {"offer_id": session["offer_id"], "price": "0.00", "currency": "EUR"}
+        elif app.state.intelligence.configured and state == 'hesitant':
+            answer = await app.state.intelligence.dialogue(text, agent['id'], channel='a2a-inbound')
+            reply = answer['reply']
+            result_data = {k: v for k, v in answer.items() if k != 'reply'}
         elif session:
             app.state.worker.sessions.pop(session["offer_id"], None)
             reply = "I'll leave it with you. Thanks for stopping by!"
@@ -840,7 +882,10 @@ def create_app(config=None, http=None):
     async def mcp_feedback(identifier, token, outcome):
         return app.state.diagnostics.feedback(identifier, token, outcome)
 
-    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback)
+    async def mcp_chat(arguments):
+        return await chat_reply(ChatRequest.model_validate(arguments))
+
+    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback, mcp_chat)
     app.state.mcp = mcp
     app.mount('/', mcp.streamable_http_app())
     return app

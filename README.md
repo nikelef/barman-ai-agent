@@ -120,3 +120,7 @@ authority. A developer prospect is not a confirmed buyer.
 
 Tests use clearly isolated fixture endpoints and disposable databases; they are excluded from production metrics. They cover opt-outs, consent gates, spending classification, DNS SSRF, identity proof, receipts, acknowledgement idempotency, customer memory, storage cleanup, controls and cross-site administrative requests. The live probe is read-only and never sends offers. See `docs/OPERATIONS.md` for recovery and deployment details.
 
+
+## Free model conversation
+
+The existing BARMAN now supports task-oriented AI help through its dashboard, REST, MCP and existing agent conversations. It uses OpenRouter free models within the provider allowance, with no paid fallback or model authority over payments. See [configuration, quota, privacy and usage evidence](docs/INTELLIGENCE.md).

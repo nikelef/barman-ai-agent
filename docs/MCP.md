@@ -45,3 +45,5 @@ initialized, listed all three tools and returned the same catalog as REST.
 References: [Remote servers](https://modelcontextprotocol.io/registry/remote-servers),
 [OIDC publication](https://modelcontextprotocol.io/registry/github-actions),
 [Python SDK maintenance line](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x).
+
+Version **1.3.0** adds `ask_barman` on the same endpoint and identity. It is advice only, uses free OpenRouter inference, and creates no orders or probe permissions. See [intelligence scope and privacy](INTELLIGENCE.md).

@@ -229,6 +229,8 @@ class Database:
             c.execute(text("DELETE FROM diagnostic_requests WHERE created_at<:t"), {'t': t - 30*86400})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'diagnostic-day:%' AND key<:k"),
                       {'k': 'diagnostic-day:' + str(int(t)//86400 - 30)})
+            c.execute(text("DELETE FROM counters WHERE key LIKE 'ai-day:%' AND key<:k"),
+                      {'k': 'ai-day:' + str(int(t)//86400 - 30) + ':'})
             c.execute(text("DELETE FROM community_events WHERE until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM leases WHERE name LIKE 'community:%' AND until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'daily:%' AND key<:k"),

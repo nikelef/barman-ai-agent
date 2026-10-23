@@ -27,6 +27,8 @@ class Config:
     stripe_account_id: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_ACCOUNT_ID', ''))
     stripe_mode: str = field(default_factory=lambda: os.getenv('BARMAN_STRIPE_MODE', 'test'))
     stripe_paid_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_PAID_OFFERS_ENABLED', 'false').lower() == 'true')
+    openrouter_api_key: str = field(default_factory=lambda: os.getenv('OPENROUTER_API_KEY', ''), repr=False)
+    intelligence_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_INTELLIGENCE_ENABLED', 'true').lower() == 'true')
 
     def prepare(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)

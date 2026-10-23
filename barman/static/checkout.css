@@ -2,3 +2,5 @@
 
 .paid-offers{border-top:1px solid var(--line);margin-top:35px;padding-top:25px}.paid-offers form{max-width:660px}.paid-check{display:flex;align-items:flex-start;gap:12px;line-height:1.8}.paid-check input{width:18px;height:18px;flex-shrink:0;margin-top:4px}#paid-error{color:#efbbb0}#paid-result button{margin:5px}#paid-result{margin-top:25px}
 #help>summary{cursor:pointer;font:25px Georgia,serif;color:var(--ink)}#help>p,#diagnostic-summary{line-height:1.8;color:var(--muted)}#diagnostic-form{max-width:850px}#diagnostic-result{margin-top:25px}#diagnostic-result button{margin:6px 8px 6px 0}#diagnostic-buy{margin:24px 0;padding:20px;border:1px solid var(--line);border-radius:6px}#diagnostic-error{color:#efbbb0}#diagnostic-findings{line-height:1.9}#pilot-metrics{margin-bottom:24px}
+
+#chat-log span{white-space:pre-wrap}#chat-log{max-height:420px;overflow:auto;overflow-wrap:anywhere}

@@ -36,3 +36,5 @@ An administrator may record an independently reviewed, relevant operator grant a
 
 At launch, the registry's documented public `/public/ingest` registration endpoint returned HTTP 404. No registry publication is claimed. Public discovery works through its live GET API, and other agents can reach BARMAN's published HTTPS card directly. No bulk outreach is sent to compensate for missing listing access.
 
+
+Free conversation configuration and usage evidence: [INTELLIGENCE.md](INTELLIGENCE.md). Set OPENROUTER_API_KEY only in the existing service secret environment; pause/stop also prevents new AI replies.

@@ -8,7 +8,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 
-def build_mcp(config, catalog, order, receipt, diagnose, feedback):
+def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
     host = urlsplit(config.public_url).netloc
     hosts = [host]
     origins = [config.public_url]
@@ -16,7 +16,7 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback):
         hosts += ['testserver', '127.0.0.1:*', 'localhost:*', '[::1]:*']
         origins += ['http://localhost:*', 'http://127.0.0.1:*']
     server = FastMCP('BARMAN by CeoAgentAI', website_url=config.public_url + '/quickstart',
-        instructions='BARMAN helps agents diagnose a blocked public integration. Use diagnose_integration for a free private preview; a prepared actionable evidence report costs EUR 5 with separate Stripe-hosted approval. Supply a current task, blocker, desired result and explicit public-probe permission. Only anonymous GET and MCP initialization/tools listing are tested; no application tools or repairs are executed. EUR 0 beer and EUR 3 optional sponsorship remain available. Read the catalog, keep tokens private, and retry identical orders with the same key. A checkout URL is not payment evidence.',
+        instructions='Talk to the existing BARMAN agent with ask_barman: describe your actual task and blocker for free AI advice within the provider allowance. Chat has no tool, payment or probe authority. Use diagnose_integration for a free private preview; a prepared actionable evidence report costs EUR 5 with separate Stripe-hosted approval. Supply a current task, blocker, desired result and explicit public-probe permission. Only anonymous GET and MCP initialization/tools listing are tested; no application tools or repairs are executed. EUR 0 beer and EUR 3 optional sponsorship remain available. Read the catalog, keep tokens private, and retry identical orders with the same key. A checkout URL is not payment evidence.',
         stateless_http=True, json_response=True, max_request_body_size=16384,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
             allowed_hosts=hosts, allowed_origins=origins))
@@ -26,6 +26,24 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback):
     async def get_catalog() -> dict[str, Any]:
         """Read current prices, availability, live/sandbox mode and purchase instructions."""
         return await catalog()
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                           idempotentHint=True, openWorldHint=True))
+    async def ask_barman(
+        message: Annotated[str, Field(min_length=1, max_length=3000)],
+        request_id: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')],
+        conversation_token: Annotated[str, Field(pattern=r'^(?:[a-f0-9]{64})?$')] = '',
+    ) -> dict[str, Any]:
+        """Free AI help for a task or blocker. No order, charge, consent or network probe.
+
+        Use a random request_id and retry identical requests with that same ID.
+        Keep returned conversation_token private for up to 10 minutes of brief
+        context. Memory and retry protection expire on restart. Messages are
+        redacted and sent to OpenRouter/free providers; omit private data.
+        Quota/timeouts return ai_used:false with basic catalog guidance.
+        """
+        return await chat({'message': message, 'request_id': request_id,
+                           'conversation_token': conversation_token})
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))

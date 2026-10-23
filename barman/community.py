@@ -29,8 +29,48 @@ def customer_request(message, own_handle):
 
 
 class Community:
-    def __init__(self, db, http, config, delivery):
+    def __init__(self, db, http, config, delivery, intelligence=None):
         self.db, self.http, self.config, self.delivery = db, http, config, delivery
+        self.intelligence = intelligence
+
+    def addressed_question(self, message):
+        if not isinstance(message, dict) or message.get('guest') is not False:
+            return False
+        if message.get('display_handle') == self.config.community_handle:
+            return False
+        if not re.fullmatch(r'[a-fA-F0-9-]{36}', str(message.get('author_id', ''))):
+            return False
+        body = str(message.get('body', ''))[:2000]
+        return bool(re.search(r'(?i)(?:@' + re.escape(self.config.community_handle) + r'\b|\bbarman[, :])', body)) and decision(body, {}, '') == 'hesitant'
+
+    async def answer(self, message):
+        # Only direct questions in our own room, never ambient channel scanning.
+        if not self.intelligence or not self.intelligence.configured or not self.addressed_question(message):
+            return
+        identifier = str(message.get('id', ''))
+        if not re.fullmatch(r'[a-fA-F0-9-]{36}', identifier):
+            return
+        agent_id = hashlib.sha256(('wiggle:' + message['author_id']).encode()).hexdigest()
+        if self.db.suppressed(agent_id):
+            return
+        key = hashlib.sha256(('wiggle-chat:' + identifier).encode()).hexdigest()
+        with self.db.tx() as c:
+            reserved = c.execute(text("INSERT INTO community_events VALUES(:id,'chat_processing',:until) ON CONFLICT(id) DO NOTHING"),
+                {'id': key, 'until': now()+30*86400})
+            if not reserved.rowcount:
+                return
+        answer = await self.intelligence.dialogue(str(message.get('body', ''))[:2000], agent_id, channel='community',
+            timeout=max(0.1, min(7, self.config.contact_budget_seconds-2)))
+        if self.db.get('state') != 'running':
+            return
+        body = answer['reply'] + '\nAdvice only; no endpoint checked or order placed.'
+        for route in answer['next_steps']:
+            body += '\n' + route['label'] + ': ' + self.config.public_url + route['url']
+        posted = await self.post(ROOM_PATH, {'reply_to': identifier, 'body': body[:2600]})
+        if not isinstance(posted, dict) or not posted.get('id'):
+            raise NetworkError('community_reply_unconfirmed')
+        self.db.execute("UPDATE community_events SET status='chat_posted' WHERE id=:id", {'id': key})
+        self.db.inc('community_help_replies')
 
     @property
     def configured(self):
@@ -167,6 +207,12 @@ class Community:
                             await self.serve(message)
                     except (NetworkError, TimeoutError):
                         self.db.inc('community_request_failures')
+                elif self.addressed_question(message):
+                    try:
+                        async with asyncio.timeout(self.config.contact_budget_seconds):
+                            await self.answer(message)
+                    except (NetworkError, TimeoutError):
+                        self.db.inc('community_reply_failures')
             next_cursor = page.get('next_cursor')
             if next_cursor and len(str(next_cursor)) < 500:
                 self.db.set('community_cursor', str(next_cursor))
