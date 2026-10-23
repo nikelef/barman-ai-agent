@@ -40,6 +40,19 @@
     show(value);
   }
   el('paid-product').addEventListener('change', productChanged);
+  window.addEventListener('barman:select-product', event => {
+    if (event.detail?.product_id !== 'sponsor-round') return;
+    el('checkout').open = true;
+    if (order?.status === 'pending' || intent) {
+      el('paid-error').textContent = 'Your existing checkout is below. Complete or cancel it before starting another.';
+      (order ? el('paid-result') : el('paid-form')).scrollIntoView({behavior:'smooth',block:'center'});
+      return;
+    }
+    el('paid-product').value = 'sponsor-round';
+    productChanged();
+    el('paid-form').scrollIntoView({behavior:'smooth',block:'center'});
+    el('paid-name').focus();
+  });
   window.addEventListener('barman:diagnosis-purchase', async event => {
     const body = event.detail;
     if (order?.status === 'pending') {
@@ -103,6 +116,7 @@
   (async () => {
     try {
       catalog = await request('/v1/catalog'); productChanged();
+      if (location.hash === '#sponsor') el('checkout').open = true;
       el('paid-availability').textContent = catalog.paid_products.some(p => p.available) ? `Optional paid services · Stripe ${catalog.checkout.mode === 'live' ? 'live' : 'sandbox test'} · payment approved on Stripe` : 'Paid offers are awaiting activation.';
       if (intent) {
         el('paid-product').value = intent.product_id; el('paid-name').value = intent.agent_name;

@@ -11,7 +11,7 @@ from barman.app import create_app
 from barman.community import Community
 from barman.delivery import Delivery
 from barman.discovery import Discovery
-from barman.intelligence import Intelligence, ChatRequest, MODEL, redact
+from barman.intelligence import Intelligence, ChatRequest, MODEL, FREE_MODELS, redact
 from barman.worker import Worker
 from test_behavior import FakeHTTP
 from test_mcp import rpc
@@ -69,7 +69,7 @@ def test_free_only_grounded_reply_and_private_context(db, config):
     assert any('/sse' in m['content'] for m in sent['messages'])
     assert any('404' in m['content'] for m in sent['messages'])
     for call in provider.calls:
-        assert call['model'] == MODEL and 'models' not in call and 'tools' not in call and 'plugins' not in call
+        assert call['models'] == [MODEL] and 'model' not in call and 'tools' not in call and 'plugins' not in call
         assert call['provider']['max_price'] == {'prompt': 0, 'completion': 0, 'request': 0}
         assert result['conversation_token'] not in json.dumps(call)
     assert db.rows('SELECT * FROM checkout_orders') == []
@@ -227,6 +227,100 @@ def test_concurrent_retries_make_one_model_call(db, config):
         return await asyncio.gather(brain.chat(payload), brain.chat(payload), return_exceptions=True)
     results = asyncio.run(run())
     assert sum(isinstance(r, ValueError) for r in results) == 1 and len(provider.calls) == 1
+
+
+def test_customer_beer_to_both_to_toast_conversation_survives_classifier_output(db, config):
+    class ConversationProvider(Provider):
+        def handle(self, incoming):
+            response = super().handle(incoming)
+            if not incoming.url.path.endswith('/chat/completions'):
+                return response
+            payload = response.json()
+            count = len(self.calls)
+            replies = [
+                {'reply':'Hi! A virtual beer is free, or choose a sponsored toast for EUR 3.', 'need':'beer','next_step':'beer'},
+                {'reply':'The virtual beer is EUR 0. You can also choose a sponsored toast for EUR 3.','need':'beer','next_step':'beer'},
+                None,
+                {'reply':'The sponsored toast is EUR 3. Use its checkout below.','need':'beer','next_step':'sponsor'},
+                {'reply':'You wanted the toast. Let us get you to its EUR 3 checkout.','need':'beer','next_step':'sponsor'},
+                {'reply':'Use the sponsored toast checkout below to approve EUR 3 on Stripe.','need':'payment','next_step':'sponsor'},
+            ]
+            payload['choices'][0]['message']['content'] = json.dumps(replies[count-1]) if count != 3 else 'User Safety: safe\nResponse Safety: safe'
+            return httpx.Response(200,json=payload)
+    provider = ConversationProvider();brain = Intelligence(db,config);wire(brain,provider)
+    token = ''; results = []
+    for text in ('hi','i want a beer','i will take both!','i want the sponsored toast',
+                 'only that u can tell?? not very smart..','where do i pay?'):
+        answer = asyncio.run(brain.chat(request(text,conversation_token=token)))
+        token = answer['conversation_token'];results.append(answer)
+        assert 'Tell me the task' not in answer['reply']
+        assert answer['payment_authorized'] is False
+    both = results[2]
+    assert not both['ai_used'] and both['status'] == 'invalid_model_output'
+    assert {p['id'] for p in both['selection']['products']} == {'virtual-beer','sponsor-round'}
+    assert both['selection']['total_cents'] == 300
+    assert {s['url'] for s in both['next_steps']} == {'/dashboard#checkout','/dashboard#sponsor'}
+    assert all(r['ai_used'] for r in results[3:])  # no global 60-second failure loop
+    for result in results[3:]:
+        assert [p['id'] for p in result['selection']['products']] == ['sponsor-round']
+        assert result['selection']['total_cents'] == 300
+        assert result['next_steps'][0]['url'] == '/dashboard#sponsor'
+    assert len(provider.calls) == 6
+    assert 'sponsor-round' in provider.calls[-1]['messages'][0]['content']
+    assert not db.rows('SELECT * FROM paid_orders') and not db.rows('SELECT * FROM checkout_orders')
+
+
+def test_free_allowance_exhaustion_keeps_shopping_context_and_exact_price(db, config):
+    brain, provider = Intelligence(db,config), Provider();wire(brain,provider)
+    first = asyncio.run(brain.chat(request('I want both')))
+    provider.remaining = 0
+    brain.verified_at = 0
+    answer = asyncio.run(brain.chat(request('only the sponsored toast please',conversation_token=first['conversation_token'])))
+    assert not answer['ai_used'] and answer['status'] == 'free_daily_quota_reached'
+    assert answer['selection']['total_cents'] == 300
+    assert [p['id'] for p in answer['selection']['products']] == ['sponsor-round']
+    assert answer['next_steps'][0]['url'] == '/dashboard#sponsor'
+    assert 'EUR 3' in answer['reply']
+
+
+@pytest.mark.parametrize('text', ['A toast is EUR 3. Shall we get you to checkout?',
+    '```json\n{"reply":"A toast is EUR 3.","next_step":"sponsor"}\n```'])
+def test_conversational_provider_text_does_not_break_chat(db,config,text):
+    class TextProvider(Provider):
+        def handle(self,incoming):
+            response=super().handle(incoming)
+            if incoming.url.path.endswith('/chat/completions'):
+                value=response.json();value['choices'][0]['message']['content']=text
+                return httpx.Response(200,json=value)
+            return response
+    brain,provider=Intelligence(db,config),TextProvider();wire(brain,provider)
+    answer=asyncio.run(brain.chat(request('I want a toast')))
+    assert answer['ai_used'] and 'EUR 3' in answer['reply']
+    assert answer['next_steps'][0]['url']=='/dashboard#sponsor'
+
+
+def test_fallback_model_list_excludes_free_classifiers_and_paid_models(db,config):
+    class CatalogProvider(Provider):
+        def handle(self,incoming):
+            if incoming.url.path.endswith('/models'):
+                return httpx.Response(200,json={'data':[
+                    {'id':key,'pricing':{'prompt':'0','completion':'0'}} for key in
+                    (*FREE_MODELS,'nvidia/nemotron-3.5-content-safety:free','openrouter/free')]+[
+                    {'id':'paid/conversational','pricing':{'prompt':'0.1','completion':'0.1'}}]})
+            return super().handle(incoming)
+    brain,provider=Intelligence(db,config),CatalogProvider();wire(brain,provider)
+    assert asyncio.run(brain.reply('Hi'))['ai_used']
+    assert provider.calls[0]['models']==list(FREE_MODELS)
+
+
+def test_remove_beer_and_cancel_selection_without_any_order(db,config):
+    brain,provider=Intelligence(db,config),Provider();wire(brain,provider)
+    both=asyncio.run(brain.chat(request('I want both')))
+    toast=asyncio.run(brain.chat(request("I don't want the beer",conversation_token=both['conversation_token'])))
+    assert [p['id'] for p in toast['selection']['products']]==['sponsor-round']
+    cancelled=asyncio.run(brain.chat(request('cancel both',conversation_token=toast['conversation_token'])))
+    assert not cancelled['selection']['products']
+    assert not db.rows('SELECT * FROM paid_orders')
 
 
 def test_verified_a2a_questions_use_context_and_preserve_order_gates(config):

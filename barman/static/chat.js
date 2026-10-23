@@ -31,12 +31,22 @@
       }
       token = result.conversation_token; pending = null;
       line("BARMAN", result.reply);
-      el("chat-status").textContent = result.ai_used ? "AI reply · suggestions are unverified; no order placed." : "Basic reply · " + result.status.replaceAll("_", " ") + ". No order placed.";
+      const selection = result.selection;
+      el("chat-status").textContent = result.ai_used ? "BARMAN replied." : selection?.products?.length ? "Your checkout options are ready." : "AI temporarily unavailable; bar service is available.";
+      el("chat-selection").textContent = selection?.products?.length ?
+        selection.products.map(p => `${p.name} · EUR ${(p.amount_cents/100).toFixed(2)}`).join(" + ") +
+        ` · Total EUR ${(selection.total_cents/100).toFixed(2)}${selection.separate_checkouts ? " · two separate checkouts" : ""}` : "";
       const actions = el("chat-actions"); actions.replaceChildren();
       for (const step of result.next_steps || []) {
-        if (!["/dashboard#help", "/dashboard#checkout", "/quickstart"].includes(step.url)) continue;
+        if (!["/dashboard#help", "/dashboard#checkout", "/dashboard#sponsor", "/quickstart"].includes(step.url)) continue;
         const a = document.createElement("a"); a.href = step.url; a.textContent = step.label;
-        a.addEventListener("click", () => { const target = document.getElementById(step.url.split("#")[1]); if (target?.tagName === "DETAILS") target.open = true; });
+        a.addEventListener("click", () => {
+          const target = document.getElementById(step.url.split("#")[1]);
+          if (target?.tagName === "DETAILS") target.open = true;
+          const details = target?.closest("details"); if (details) details.open = true;
+          if (step.product_id === "sponsor-round" && step.url === "/dashboard#sponsor")
+            window.dispatchEvent(new CustomEvent("barman:select-product", {detail: {product_id: "sponsor-round"}}));
+        });
         const p = document.createElement("p"); p.appendChild(a); actions.appendChild(p);
       }
       el("chat-message").value = "";

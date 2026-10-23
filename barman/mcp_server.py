@@ -39,7 +39,7 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
         Use a random request_id and retry identical requests with that same ID.
         Keep returned conversation_token private for up to 10 minutes of brief
         context. Memory and retry protection expire on restart. Messages are
-        redacted and sent to OpenRouter/free providers; omit private data.
+        redacted and sent to OpenRouter conversational free models; omit private data.
         Quota/timeouts return ai_used:false with basic catalog guidance.
         """
         return await chat({'message': message, 'request_id': request_id,
