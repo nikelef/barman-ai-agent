@@ -30,7 +30,8 @@ async function refresh(loadSettings = false) {
     const ai = m.intelligence || {}, totals = ai.totals || {}, provider = ai.provider_allowance || {};
     $('ai-state').textContent = (ai.status || 'unavailable').replaceAll('_', ' ');
     $('ai-replies').textContent = `${totals.successes || 0} / ${totals.requests || 0}`;
-    $('ai-tokens').textContent = `${totals.prompt_tokens || 0} / ${totals.completion_tokens || 0}`;
+    const qaAI = ai.qa_totals || {};
+    $('ai-tokens').textContent = `${(totals.prompt_tokens || 0) + (qaAI.prompt_tokens || 0)} / ${(totals.completion_tokens || 0) + (qaAI.completion_tokens || 0)}`;
     const quota = provider.daily;
     $('ai-allowance').textContent = quota ? `${quota.remaining} remaining / ${quota.limit} · checked ${date(provider.checked_at)}` : 'Provider enforced · exact quota not reported by this key';
     $('ai-detail').textContent = `${ai.router || 'openrouter/free'} · Free models only; no paid fallback or application daily cap. Basic replies: ${totals.fallbacks || 0}. Operator QA requests: ${ai.qa_totals?.requests || 0}. Provider confirmed zero cost: ${totals.zero_cost_confirmations || 0} public / agent completions. Cost unreported: ${totals.cost_unreported || 0}. Last AI success: ${date(ai.last_success?.at)}${ai.retry_at ? ` · Retry after ${date(ai.retry_at)}` : ''}. No model calls while idle. Token use is real even when its price is zero.`;
