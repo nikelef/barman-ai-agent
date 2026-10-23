@@ -43,9 +43,8 @@ version is the STRING "2.0". First POST initialize with protocolVersion,
 capabilities and clientInfo; after its successful response POST the notification
 notifications/initialized, then POST tools/list. Echo MCP-Session-Id if the
 server supplies one, and send the negotiated MCP-Protocol-Version header.
-An optional GET opens an SSE listener; GET does not perform tools/list, and a
-405 on GET is allowed. There is no client 'event: features' handshake or
-application/json-plain content type. A session-related 404 can require fresh
+An optional GET opens an SSE listener; tool listing is a POST, and a 405 on GET
+is allowed. Use only the wire formats stated above. A session-related 404 can require fresh
 initialization. Use these facts for protocol advice; do not invent wire formats.
 Return ONLY a JSON object with reply (plain text, <=120 words), need (one of
 integration,payment,data,automation,beer,other), and next_step (one of
@@ -67,9 +66,17 @@ MCP_HELP = ('For a Streamable HTTP server, use its advertised MCP endpoint rathe
 def invalid_mcp_advice(value):
     """Reject concrete protocol contradictions observed in free-provider output."""
     clean = value.replace('\\"', '"')
-    return (bool(re.search(r'(?i)application/json-plain|event:\s*features|SSE handshake', clean))
-        or bool(re.search(r'''(?i)\bjsonrpc["']?\s*:\s*2(?:\.0)?\b''', clean))
-        or bool(re.search(r'(?is)\bGET\b[^\n.]{0,120}(?:tools/list|tool/resource listing)', clean)))
+    patterns = (r'application/json-plain|event:\s*features|SSE handshake',
+        r'''\bjsonrpc["']?\s*:\s*2(?:\.0)?\b''',
+        r'\bGET\b[^\n.]{0,120}(?:tools/list|tool/resource listing)')
+    for pattern in patterns:
+        for match in re.finditer(pattern, clean, flags=re.I):
+            before = re.split(r'[;\n!?]|\.(?:\s|$)', clean[:match.start()])[-1][-80:]
+            after = re.split(r'[;\n!?]|\.(?:\s|$)', clean[match.end():])[0][:60]
+            # A correct explanation can mention an invalid format to warn against it.
+            if not re.search(r"\b(?:no|not|never|avoid|invalid|incorrect|unsupported|wrong)\b|don't|doesn't", before + match[0] + after, re.I):
+                return True
+    return False
 
 
 class ChatRequest(BaseModel):

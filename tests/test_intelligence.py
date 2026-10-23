@@ -149,9 +149,14 @@ def test_observed_wrong_mcp_protocol_advice_is_filtered_and_tokens_remain_counte
     assert totals['filtered_replies'] == 1 and totals['completion_tokens'] == 80
 
 
-def test_correct_mcp_protocol_advice_passes_filter(db, config):
+@pytest.mark.parametrize('correct', [
+    'Use POST initialize with {"jsonrpc":"2.0"}. After the response send notifications/initialized, then POST tools/list. These suggestions are unverified.',
+    'Do not use application/json-plain. Use Content-Type: application/json.',
+    'There is no client SSE handshake event: features. Start with POST initialize.',
+])
+def test_correct_mcp_protocol_advice_passes_filter(db, config, correct):
     brain, provider = Intelligence(db, config), Provider()
-    provider.answer['reply'] = 'Use POST initialize with {"jsonrpc":"2.0"}. After the response send notifications/initialized, then POST tools/list. These suggestions are unverified.'
+    provider.answer['reply'] = correct
     wire(brain, provider)
     answer = asyncio.run(brain.reply('How does my MCP client initialize?'))
     assert answer['ai_used']
