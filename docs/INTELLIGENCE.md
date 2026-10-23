@@ -72,6 +72,13 @@ never increment beers, customers, orders or revenue. A free model still consumes
 real inference tokens; its token price is zero. Unreported provider cost is
 labelled rather than asserted as confirmed.
 
+MCP conversation is grounded in the [transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+and [initialization lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+specifications. Concrete protocol contradictions seen in live free-model output
+are filtered into factual basic guidance. Generated tokens still count; filtered
+answers are not counted as successful AI replies. This is a targeted check, not
+a guarantee that arbitrary model advice is correct.
+
 References: [OpenRouter free router](https://openrouter.ai/openrouter/free),
 [free-only fallback behavior](https://openrouter.ai/docs/guides/routing/model-variants/free),
 [limits and quota metadata](https://openrouter.ai/docs/api/reference/limits),

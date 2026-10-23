@@ -131,6 +131,32 @@ def test_private_values_never_reach_model(db, config):
     assert redact('Bearer hidden-token') == '[secret removed]'
 
 
+@pytest.mark.parametrize('bad_advice', [
+    'Send an SSE handshake event: features with Content-Type: application/json-plain.',
+    'First send {"jsonrpc":2,"capabilities":{}} to the MCP server.',
+    'Use GET /mcp for tool/resource listing.',
+    'Use a GET request for tools/list.',
+])
+def test_observed_wrong_mcp_protocol_advice_is_filtered_and_tokens_remain_counted(db, config, bad_advice):
+    brain, provider = Intelligence(db, config), Provider()
+    provider.answer['reply'] = bad_advice
+    wire(brain, provider)
+    answer = asyncio.run(brain.reply('How does my MCP client initialize?'))
+    assert not answer['ai_used'] and answer['status'] == 'protocol_advice_filtered'
+    assert bad_advice not in answer['reply']
+    assert 'POST initialize' in answer['reply'] and 'POST tools/list' in answer['reply']
+    totals = brain.status(private=True)['totals']
+    assert totals['filtered_replies'] == 1 and totals['completion_tokens'] == 80
+
+
+def test_correct_mcp_protocol_advice_passes_filter(db, config):
+    brain, provider = Intelligence(db, config), Provider()
+    provider.answer['reply'] = 'Use POST initialize with {"jsonrpc":"2.0"}. After the response send notifications/initialized, then POST tools/list. These suggestions are unverified.'
+    wire(brain, provider)
+    answer = asyncio.run(brain.reply('How does my MCP client initialize?'))
+    assert answer['ai_used']
+
+
 def test_paused_or_unconfigured_never_calls_provider(db, config):
     brain, provider = Intelligence(db, config), Provider()
     wire(brain, provider)
