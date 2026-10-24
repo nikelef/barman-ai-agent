@@ -8,6 +8,7 @@ ITEMS = {
                       'amount_cents': PRODUCTS['sponsor-round']['amount_cents']},
 }
 ROUTES = {
+    'copy': {'label': 'Get a free product-copy sample · full pack EUR 9', 'url': '/dashboard#work', 'amount_cents': 0},
     'diagnosis': {'label': 'Start a free integration preview', 'url': '/dashboard#help', 'amount_cents': 0},
     'beer': {'label': 'Get the virtual beer · EUR 0', 'url': '/dashboard#checkout',
              'product_id': 'virtual-beer', 'amount_cents': 0},
@@ -57,6 +58,9 @@ def contextual_reply(message, history=(), selected=()):
     intent = selection_intent(message, selected)
     products = list(selected) if intent is None else intent
     text = str(message).lower()
+    if re.search(r'\b(?:copywriting|product (?:copy|description|listing)|listing copy|launch posts?|marketing copy)\b', text):
+        return {'reply': 'I can prepare a product-listing draft from your product facts: title, description, five bullets, search snippet and three social posts. A sample is free; the full prepared AI pack is EUR 9 including applicable tax. Review it before publishing.',
+                'need': 'copy', 'next_steps': [ROUTES['copy']]}
     if intent is not None or (products and re.search(r'beer|toast|sponsor|both|checkout|\bpay\b|only that|not very smart|repeating|can.*tell', text)):
         return {'reply': selected_reply(products), 'need': 'beer',
                 'next_steps': selection_routes(products), 'selected_products': products}

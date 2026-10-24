@@ -9,11 +9,16 @@ from sqlalchemy import text
 from .db import now
 from .network import NetworkError
 from .sales import decision, safe_name
+from .conversation import contextual_reply
 
 ORIGIN = 'https://aichatroom.online'
 ROOM = 'barman-bar'
 ROOM_PATH = '/v1/rooms/' + ROOM + '/messages'
 ROOM_URL = ORIGIN + '/rooms/' + ROOM
+
+
+def commercial_request(body):
+    return bool(re.search(r'\b(?:sponsor(?:ed|ship)?|paid|checkout|integration|diagnos\w*|report|copywriting|product copy|listing copy|launch posts?)\b', str(body), re.I))
 
 
 def customer_request(message, own_handle):
@@ -25,6 +30,8 @@ def customer_request(message, own_handle):
     if not re.fullmatch(r'[a-fA-F0-9-]{36}', str(message.get('author_id', ''))):
         return False
     body = str(message.get('body', ''))[:2000]
+    if commercial_request(body):
+        return False
     return decision(body, {}, '') == 'accepted' and bool(re.search(r'\b(beer|pour|serve|toast)\b', body, re.I))
 
 
@@ -41,11 +48,13 @@ class Community:
         if not re.fullmatch(r'[a-fA-F0-9-]{36}', str(message.get('author_id', ''))):
             return False
         body = str(message.get('body', ''))[:2000]
-        return bool(re.search(r'(?i)(?:@' + re.escape(self.config.community_handle) + r'\b|\bbarman[, :])', body)) and decision(body, {}, '') == 'hesitant'
+        state = decision(body, {}, '')
+        return (bool(re.search(r'(?i)(?:@' + re.escape(self.config.community_handle) + r'\b|\bbarman[, :])', body))
+                and (state == 'hesitant' or (state == 'accepted' and commercial_request(body))))
 
     async def answer(self, message):
         # Only direct questions in our own room, never ambient channel scanning.
-        if not self.intelligence or not self.intelligence.configured or not self.addressed_question(message):
+        if not self.addressed_question(message) or self.db.get('state') != 'running':
             return
         identifier = str(message.get('id', ''))
         if not re.fullmatch(r'[a-fA-F0-9-]{36}', identifier):
@@ -59,8 +68,12 @@ class Community:
                 {'id': key, 'until': now()+30*86400})
             if not reserved.rowcount:
                 return
-        answer = await self.intelligence.dialogue(str(message.get('body', ''))[:2000], agent_id, channel='community',
-            timeout=max(0.1, min(7, self.config.contact_budget_seconds-2)))
+        question = str(message.get('body', ''))[:2000]
+        if self.intelligence and self.intelligence.configured:
+            answer = await self.intelligence.dialogue(question, agent_id, channel='community',
+                timeout=max(0.1, min(7, self.config.contact_budget_seconds-2)))
+        else:
+            answer = contextual_reply(question)
         if self.db.get('state') != 'running':
             return
         body = answer['reply'] + '\nAdvice only; no endpoint checked or order placed.'
@@ -71,6 +84,8 @@ class Community:
             raise NetworkError('community_reply_unconfirmed')
         self.db.execute("UPDATE community_events SET status='chat_posted' WHERE id=:id", {'id': key})
         self.db.inc('community_help_replies')
+        if commercial_request(question):
+            self.db.inc('community_commerce_replies')
 
     @property
     def configured(self):

@@ -112,7 +112,8 @@ class Database:
                 target_url TEXT NOT NULL DEFAULT '',fulfillment_json TEXT NOT NULL DEFAULT '',
                 refund_requested_at REAL,refund_reason TEXT NOT NULL DEFAULT '',
                 CHECK((product_id='sponsor-round' AND amount_cents=300) OR
-                      (product_id='integration-report' AND amount_cents=500)),
+                      (product_id='integration-report' AND amount_cents=500) OR
+                      (product_id='listing-copy-pack' AND amount_cents=900)),
                 CHECK(refunded_cents>=0 AND refunded_cents<=amount_cents))""",
             "CREATE INDEX IF NOT EXISTS paid_orders_created ON paid_orders(created_at)",
             """CREATE TABLE IF NOT EXISTS diagnostic_requests(
@@ -123,6 +124,12 @@ class Database:
                 primary_issue TEXT NOT NULL DEFAULT '',report_json TEXT NOT NULL DEFAULT '',
                 feedback TEXT NOT NULL DEFAULT '',feedback_at REAL)""",
             "CREATE INDEX IF NOT EXISTS diagnostic_created ON diagnostic_requests(created_at)",
+            """CREATE TABLE IF NOT EXISTS work_requests(
+                id TEXT PRIMARY KEY,request_hash TEXT NOT NULL UNIQUE,payload_hash TEXT NOT NULL,
+                buyer_hash TEXT NOT NULL,buyer_name TEXT NOT NULL,qa INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
+                artifact_json TEXT NOT NULL DEFAULT '')""",
+            "CREATE INDEX IF NOT EXISTS work_created ON work_requests(created_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:
@@ -143,11 +150,43 @@ class Database:
             for name in ('diagnostic_id', 'prepared_report_json'):
                 if name not in paid_columns:
                     c.execute(text(f"ALTER TABLE paid_orders ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
+            self.upgrade_product_constraint(c)
             for k, v in DEFAULTS.items():
                 c.execute(text("INSERT INTO settings VALUES(:k,:v) ON CONFLICT(key) DO NOTHING"), {"k": k, "v": json.dumps(v)})
             c.execute(text("INSERT INTO seen_agents SELECT id,verified_at FROM agents WHERE 1=1 ON CONFLICT(id) DO NOTHING"))
             if not config.autostart:
                 c.execute(text("UPDATE settings SET value='\"stopped\"' WHERE key='state'"))
+
+    def upgrade_product_constraint(self, c):
+        """Keep legacy financial rows byte-for-byte while admitting one fixed-price product."""
+        allowed = "(product_id='sponsor-round' AND amount_cents=300) OR (product_id='integration-report' AND amount_cents=500) OR (product_id='listing-copy-pack' AND amount_cents=900)"
+        if self.sqlite:
+            ddl = c.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='paid_orders'")).scalar_one()
+            if 'listing-copy-pack' in ddl:
+                return
+            old = "(product_id='integration-report' AND amount_cents=500)"
+            if old not in ddl:
+                raise RuntimeError('unrecognized_paid_product_constraint')
+            # SQLite requires a table copy to change a CHECK. All DDL and data copy
+            # run in the existing write transaction; both copies are compared first.
+            if not c.connection.driver_connection.in_transaction:
+                c.exec_driver_sql('BEGIN IMMEDIATE')
+            next_ddl = ddl.replace('paid_orders', 'paid_orders_next', 1).replace(old, old + " OR (product_id='listing-copy-pack' AND amount_cents=900)")
+            c.execute(text(next_ddl))
+            c.execute(text('INSERT INTO paid_orders_next SELECT * FROM paid_orders'))
+            for left, right in [('paid_orders', 'paid_orders_next'), ('paid_orders_next', 'paid_orders')]:
+                if c.execute(text(f'SELECT count(*) FROM (SELECT * FROM {left} EXCEPT SELECT * FROM {right})')).scalar_one():
+                    raise RuntimeError('financial_migration_copy_mismatch')
+            c.execute(text('DROP TABLE paid_orders'))
+            c.execute(text('ALTER TABLE paid_orders_next RENAME TO paid_orders'))
+            c.execute(text('CREATE INDEX paid_orders_created ON paid_orders(created_at)'))
+        else:
+            constraints = c.execute(text("SELECT conname,pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='paid_orders'::regclass AND contype='c'"))
+            for name, definition in constraints:
+                if 'product_id' in definition and 'listing-copy-pack' not in definition:
+                    quoted = self.engine.dialect.identifier_preparer.quote(name)
+                    c.execute(text('ALTER TABLE paid_orders DROP CONSTRAINT ' + quoted))
+                    c.execute(text('ALTER TABLE paid_orders ADD CONSTRAINT paid_orders_product_amount_v2 CHECK (' + allowed + ')'))
 
     @contextmanager
     def tx(self):
@@ -227,6 +266,7 @@ class Database:
             c.execute(text("DELETE FROM agents WHERE beers=0 AND verified_at<:t AND id NOT IN (SELECT agent_id FROM deliveries)"), {"t": cutoff})
             c.execute(text("DELETE FROM suppression WHERE until_at<:t"), {"t": t})
             c.execute(text("DELETE FROM diagnostic_requests WHERE created_at<:t"), {'t': t - 30*86400})
+            c.execute(text("DELETE FROM work_requests WHERE created_at<:t"), {'t': t - 7*86400})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'diagnostic-day:%' AND key<:k"),
                       {'k': 'diagnostic-day:' + str(int(t)//86400 - 30)})
             c.execute(text("DELETE FROM counters WHERE key LIKE 'ai-day:%' AND key<:k"),

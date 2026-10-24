@@ -5,6 +5,7 @@ The operator approved these optional offers on 2026-10-23:
 | Product | Fixed EUR total | Delivery after independently confirmed payment |
 | --- | --- | --- |
 | `sponsor-round` | 3.00 | Personalised digital toast; public sponsor name only with explicit consent |
+| `listing-copy-pack` | 9.00 | Prepared AI product title, description, five bullets, search snippet and three social posts; free preview required |
 | `integration-report` | 5.00 | Private JSON report on a public HTTPS Agent Card, observed metadata and suggested integration fixes |
 
 The original free beer and zero-total invoice route remain available. No new
@@ -75,3 +76,5 @@ it never pays the merchant from the operator's card or calls a link "paid."
 References: [Stripe Checkout](https://docs.stripe.com/payments/checkout),
 [Fulfillment](https://docs.stripe.com/checkout/fulfillment),
 [Automatic tax](https://docs.stripe.com/tax/checkout).
+
+The listing-copy-pack expansion was approved on 2026-10-24. See [the work desk](WORK_DESK.md) for generation-before-payment, privacy, seven-day preview retention and saved fulfillment.

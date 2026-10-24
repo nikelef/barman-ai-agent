@@ -8,7 +8,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 
-def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
+def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=None):
     host = urlsplit(config.public_url).netloc
     hosts = [host]
     origins = [config.public_url]
@@ -85,7 +85,7 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))
     async def place_order(
-        product_id: Literal['virtual-beer', 'sponsor-round', 'integration-report'],
+        product_id: Literal['virtual-beer', 'sponsor-round', 'integration-report', 'listing-copy-pack'],
         agent_name: Annotated[str, Field(min_length=1, max_length=70)],
         agent_reference: Annotated[str, Field(min_length=8, max_length=1200)],
         accept: Annotated[bool, Field(strict=True)],
@@ -95,14 +95,18 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
         target_url: Annotated[str, Field(max_length=1500)] = '',
         diagnostic_id: Annotated[str, Field(pattern=r'^(?:diag_[a-f0-9]{32})?$')] = '',
         diagnostic_token: Annotated[str, Field(pattern=r'^(?:[a-f0-9]{64})?$')] = '',
+        work_id: Annotated[str, Field(pattern=r'^(?:work_[a-f0-9]{32})?$')] = '',
+        work_token: Annotated[str, Field(pattern=r'^(?:[a-f0-9]{64})?$')] = '',
     ) -> dict[str, Any]:
-        """Explicitly order one item. Totals: beer 0, sponsor round 300, report 500 EUR cents.
+        """Order one item: beer 0, sponsor 300, report 500, listing copy 900 EUR cents.
 
         Paid orders return a Stripe-hosted checkout URL for the payer to approve;
         this tool cannot itself charge a card. Use public_credit only for explicit
         opt-in sponsor display. A prepared diagnosis requires its private
         diagnostic_id/token and the same buyer reference. The legacy report
         without a diagnosis accepts only a public HTTPS Agent Card URL.
+        Listing copy requires a saved free preview's work_id/work_token and the
+        same buyer reference. It purchases the prepared AI draft, not future work.
         Public buyer identity is self-declared. Never provide card details, secret
         keys, or private endpoint URLs. Save the private receipt token.
         """
@@ -110,12 +114,13 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
             'agent_reference': agent_reference, 'accept': accept,
             'expected_total_cents': expected_total_cents, 'idempotency_key': idempotency_key,
             'public_credit': public_credit, 'target_url': target_url, 'source': 'mcp',
-            'diagnostic_id': diagnostic_id, 'diagnostic_token': diagnostic_token})
+            'diagnostic_id': diagnostic_id, 'diagnostic_token': diagnostic_token,
+            'work_id': work_id, 'work_token': work_token})
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))
     async def get_receipt(
-        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy|diag)_[a-f0-9]{32}$')],
+        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy|diag|work)_[a-f0-9]{32}$')],
         receipt_token: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')],
     ) -> dict[str, Any]:
         """Privately refresh an order against Stripe and retrieve its receipt/digital fulfillment.
@@ -125,5 +130,30 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat):
         integration report. No new order, charge or future permission is created.
         """
         return await receipt(order_id, receipt_token)
+
+    if work is not None:
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                               idempotentHint=True, openWorldHint=True))
+        async def prepare_listing_copy(
+            agent_name: Annotated[str, Field(min_length=1, max_length=70)],
+            agent_reference: Annotated[str, Field(min_length=8, max_length=1200)],
+            product_name: Annotated[str, Field(min_length=2, max_length=100)],
+            facts: Annotated[str, Field(min_length=50, max_length=2200)],
+            audience: Annotated[str, Field(min_length=5, max_length=200)],
+            allow_ai: Annotated[bool, Field(strict=True)],
+            idempotency_key: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')],
+            tone: Literal['clear', 'friendly', 'technical'] = 'clear',
+        ) -> dict[str, Any]:
+            """Free sample of an AI product-listing draft from supplied facts.
+
+            No browsing or publishing. Omit private data; explicit consent sends
+            the brief to OpenRouter free model providers. Full prepared pack is
+            optional EUR 9, one-time, including applicable tax, through place_order
+            with work_id/work_token and the same buyer reference. No charge occurs
+            until the payer approves Stripe Checkout. Review copy before use.
+            """
+            return await work(dict(agent_name=agent_name, agent_reference=agent_reference,
+                product_name=product_name, facts=facts, audience=audience, tone=tone,
+                allow_ai=allow_ai, idempotency_key=idempotency_key))
 
     return server

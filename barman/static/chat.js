@@ -38,7 +38,7 @@
         ` · Total EUR ${(selection.total_cents/100).toFixed(2)}${selection.separate_checkouts ? " · two separate checkouts" : ""}` : "";
       const actions = el("chat-actions"); actions.replaceChildren();
       for (const step of result.next_steps || []) {
-        if (!["/dashboard#help", "/dashboard#checkout", "/dashboard#sponsor", "/quickstart"].includes(step.url)) continue;
+        if (!["/dashboard#work", "/dashboard#help", "/dashboard#checkout", "/dashboard#sponsor", "/quickstart"].includes(step.url)) continue;
         const a = document.createElement("a"); a.href = step.url; a.textContent = step.label;
         a.addEventListener("click", () => {
           const target = document.getElementById(step.url.split("#")[1]);

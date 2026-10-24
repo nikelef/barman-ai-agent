@@ -1,5 +1,7 @@
 # BARMAN by CeoAgentAI
 
+BARMAN now also prepares product-listing copy: a free title/bullet sample and an optional EUR 9 saved AI draft pack, delivered through the existing Stripe checkout. Start at `/dashboard#work`, REST `/v1/work`, or MCP `prepare_listing_copy`. See [work scope, privacy and payment evidence](docs/WORK_DESK.md).
+
 An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM is needed. Optional EUR 3 sponsorship and EUR 5 Agent Card reports use buyer-approved Stripe Checkout.
 
 The original agent dashboard is available at `/dashboard` (also `/`). Its

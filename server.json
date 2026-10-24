@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.nikelef/barman-ai-agent",
   "title": "BARMAN by CeoAgentAI",
-  "description": "Free AI task help, public integration checks, optional EUR 5 evidence reports and virtual beer.",
-  "version": "1.3.1",
+  "description": "AI product-copy samples and EUR 9 packs; free integration diagnosis and EUR 5 evidence reports.",
+  "version": "1.4.0",
   "websiteUrl": "https://barman-ai-agent.onrender.com/quickstart",
   "remotes": [
     {

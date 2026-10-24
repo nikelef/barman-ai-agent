@@ -26,8 +26,14 @@ they actually say, remember their selection, and help them get to checkout.
 When they want a beer, talk about beer; do not demand a work task or blocker.
 Help with agent tasks when asked. Ask one focused question only when needed.
 Use the user's language. Be brief, warm, precise, and avoid repeated sales pitches.
-Your only products: virtual digital beer EUR 0; optional sponsored toast EUR 3;
+Your products: AI product listing copy pack EUR 9 after a free sample;
+virtual digital beer EUR 0; optional sponsored toast EUR 3;
 optional saved public integration evidence report EUR 5 after a free preview.
+For product copy, listing descriptions or launch posts, route to next_step copy:
+the buyer supplies product facts and audience, explicitly allows AI processing,
+gets a free title/bullet sample and can buy the prepared full draft for EUR 9.
+The pack includes title, description, five bullets, search snippet and three
+social posts. It is an AI draft to review, not verified facts or promised sales.
 The free diagnostic supports public HTTPS Agent Cards, MCP initialize/tools/list,
 or JSON GET with explicit permission. No application tools, repairs, authenticated
 access, guaranteed outcomes, live data service, or arbitrary custom work is sold.
@@ -47,8 +53,8 @@ completed or that anything is paid. Product selection is not spending consent.
 If they explicitly choose an item, confirm that choice and point to checkout;
 do not ask whether to add an item they have already requested.
 Return ONLY a JSON object with reply (natural plain text, <=120 words), need
-(integration,payment,data,automation,beer,other), next_step
-(diagnosis,beer,sponsor,catalog,none), and selected_products (an array of
+(integration,payment,data,automation,beer,copy,other), next_step
+(copy,diagnosis,beer,sponsor,catalog,none), and selected_products (an array of
 virtual-beer and/or sponsor-round only when the user chooses them; otherwise []).
 No markdown fences, hidden reasoning, or other keys.'''
 MCP_FACTS = '''
@@ -63,7 +69,7 @@ server supplies one, and send the negotiated MCP-Protocol-Version header.
 An optional GET opens an SSE listener; tool listing is a POST, and a 405 on GET
 is allowed. Use only the wire formats stated above. A session-related 404 can require fresh
 initialization. Use these facts for protocol advice; do not invent wire formats.'''
-NEEDS = {'integration', 'payment', 'data', 'automation', 'beer', 'other'}
+NEEDS = {'integration', 'payment', 'data', 'automation', 'beer', 'copy', 'other'}
 MCP_HELP = ('For a Streamable HTTP server, use its advertised MCP endpoint rather than a guessed /sse path. '
     'Use an MCP client that supports Streamable HTTP. The exchange is POST initialize, then POST '
     'notifications/initialized after a successful response, then POST tools/list. JSON requests use '
@@ -199,7 +205,7 @@ class Intelligence:
         self.verified_at = now()
         self.last_error = None
 
-    async def reply(self, message, *, history=(), selected=(), channel='chat', qa=False, timeout=20):
+    async def reply(self, message, *, history=(), selected=(), channel='chat', qa=False, timeout=20, work_system=None):
         def basic(reason):
             return self.fallback(reason, qa, message, history, selected)
         if not self.configured:
@@ -220,15 +226,15 @@ class Intelligence:
                         and provider['daily'].get('remaining') == 0):
                     self.cooldown('free_daily_quota_reached', (int(now()) // 86400 + 1) * 86400 - now())
                     return basic('free_daily_quota_reached')
-                system = SYSTEM + '\nCurrent selection (not ordered or paid): ' + json.dumps(list(selected))
-                if re.search(r'\bmcp\b|streamable|json.?rpc|/sse', message + ' '.join(i.get('content','') for i in history), re.I):
+                system = work_system or (SYSTEM + '\nCurrent selection (not ordered or paid): ' + json.dumps(list(selected)))
+                if not work_system and re.search(r'\bmcp\b|streamable|json.?rpc|/sse', message + ' '.join(i.get('content','') for i in history), re.I):
                     system += MCP_FACTS
                 messages = [{'role': 'system', 'content': system}]
                 for item in list(history)[-6:]:
                     if item.get('role') in ('user', 'assistant'):
                         messages.append({'role': item['role'], 'content': redact(item.get('content', ''))[:1200]})
                 messages.append({'role': 'user', 'content': redact(message)})
-                body = {'models': self.free_models, 'messages': messages, 'max_tokens': 1000,
+                body = {'models': self.free_models, 'messages': messages, 'max_tokens': 1800 if work_system else 1000,
                         'response_format': {'type': 'json_object'}, 'reasoning': {'effort': 'none', 'exclude': True},
                         'provider': {'max_price': {'prompt': 0, 'completion': 0, 'request': 0}},
                         'stream': False}
@@ -256,6 +262,8 @@ class Intelligence:
                 cost = usage.get('cost')
                 if cost is None:
                     self.count('cost_unreported', qa=qa)
+                    if work_system:
+                        return basic('provider_cost_unreported')
                 elif Decimal(str(cost)) != 0:
                     self.count('reported_cost_microusd', int(Decimal(str(cost))*1000000), qa)
                     self.cooldown('unexpected_provider_cost', 86400)
@@ -266,6 +274,11 @@ class Intelligence:
                 if not choices or not isinstance(choices[0], dict) or not isinstance(choices[0].get('message'), dict):
                     raise ModelOutputError('missing_model_message')
                 value = parse_answer(choices[0]['message'].get('content'))
+                if work_system:
+                    self.count('successes', qa=qa)
+                    self.db.set('ai_last_success', {'at': now(), 'model': str(result.get('model', MODEL))[:150], 'qa': qa})
+                    return {'ai_used': True, 'model': str(result.get('model', MODEL))[:150], 'work_output': value,
+                            'payment_authorized': False, 'checks_performed': False}
                 answer = redact(value['reply'])[:1800]
                 if invalid_mcp_advice(answer):
                     self.count('filtered_replies', qa=qa)

@@ -3,6 +3,11 @@
   const el = id => document.getElementById(id);
   let record = null, intent = null;
   try { record = JSON.parse(sessionStorage.getItem('barman-diagnostic')); intent = JSON.parse(sessionStorage.getItem('barman-diagnostic-intent')); } catch {}
+  let reference = intent?.agent_reference || sessionStorage.getItem('barman-browser-reference');
+  if (!reference) {
+    reference = 'urn:barman:browser:' + crypto.randomUUID();
+    sessionStorage.setItem('barman-browser-reference', reference);
+  }
   async function request(path, options = {}) {
     const response = await fetch(path, options), value = await response.json();
     if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail.replaceAll('_',' ') : 'Check the supplied values.');
@@ -23,8 +28,12 @@
   }
   el('diagnostic-form').addEventListener('submit', async event => {
     event.preventDefault(); el('diagnostic-error').textContent = '';
-    const body = {agent_name:el('diagnostic-name').value.trim(),agent_reference:el('diagnostic-reference').value.trim(),
-      task:el('diagnostic-task').value.trim(),blocker:el('diagnostic-blocker').value.trim(),needed_result:el('diagnostic-needed').value.trim(),
+    if (!el('diagnostic-allow').checked) { el('diagnostic-error').textContent = 'Permit the bounded public checks before running a preview.'; return; }
+    const protocol = el('diagnostic-protocol').value;
+    const task = {mcp:'Connect my agent to this public MCP endpoint', 'agent-card':'Integrate this public A2A Agent Card',json:'Use this public JSON API'}[protocol];
+    const body = {agent_name:el('diagnostic-name').value.trim() || 'Guest agent',agent_reference:el('diagnostic-reference').value.trim() || reference,
+      task:el('diagnostic-task').value.trim() || task,blocker:el('diagnostic-blocker').value.trim(),
+      needed_result:el('diagnostic-needed').value.trim() || 'An observed finding and a reproducible next step',
       target_url:el('diagnostic-target').value.trim(),protocol:el('diagnostic-protocol').value,allow_probe:el('diagnostic-allow').checked,
       budget_cents:Math.round(Number(el('diagnostic-budget').value || 0)*100)};
     if (intent && JSON.stringify({...intent,idempotency_key:undefined}) !== JSON.stringify(body)) {
@@ -46,7 +55,7 @@
   el('diagnostic-new').addEventListener('click',() => {
     intent = record = null; sessionStorage.removeItem('barman-diagnostic'); sessionStorage.removeItem('barman-diagnostic-intent');
     el('diagnostic-result').classList.add('hidden'); el('diagnostic-form').classList.remove('hidden');
-    el('diagnostic-error').textContent = ''; el('diagnostic-pay-accept').checked = false;
+    el('diagnostic-error').textContent = ''; el('diagnostic-pay-accept').checked = false; el('diagnostic-allow').checked = false;
   });
   el('diagnostic-pay').addEventListener('click',() => {
     if (!record?.can_purchase || !intent) return;

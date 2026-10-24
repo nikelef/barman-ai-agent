@@ -31,6 +31,7 @@ from .checkout import StripeZeroCheckout, CheckoutError
 from .commerce import PaidCommerce
 from .mcp_server import build_mcp
 from .intelligence import Intelligence, ChatRequest
+from .work import WorkDesk, WorkRequest
 
 
 class VerifyRequest(BaseModel):
@@ -85,12 +86,14 @@ class CheckoutRequest(BaseModel):
 
 
 class PaidCheckoutRequest(CheckoutRequest):
-    product_id: Literal['sponsor-round', 'integration-report']
+    product_id: Literal['sponsor-round', 'integration-report', 'listing-copy-pack']
     expected_total_cents: int = Field(strict=True)
     public_credit: bool = Field(default=False, strict=True)
     target_url: str = Field(default='', max_length=1500)
     diagnostic_id: str = Field(default='', pattern=r'^(?:diag_[a-f0-9]{32})?$')
     diagnostic_token: str = Field(default='', pattern=r'^(?:[a-f0-9]{64})?$')
+    work_id: str = Field(default='', pattern=r'^(?:work_[a-f0-9]{32})?$')
+    work_token: str = Field(default='', pattern=r'^(?:[a-f0-9]{64})?$')
 
 
 class RefundRequest(BaseModel):
@@ -134,7 +137,8 @@ def create_app(config=None, http=None):
         app.state.community = community
         app.state.checkout = StripeZeroCheckout(db, cfg)
         app.state.diagnostics = Diagnostics(db, cfg, net)
-        app.state.commerce = PaidCommerce(db, cfg, app.state.checkout, net, app.state.diagnostics)
+        app.state.work = WorkDesk(db, cfg, intelligence)
+        app.state.commerce = PaidCommerce(db, cfg, app.state.checkout, net, app.state.diagnostics, app.state.work)
         if app.state.checkout.configured:
             try:
                 await app.state.checkout.ensure_account()
@@ -154,7 +158,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.3.1", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.4.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -284,6 +288,8 @@ def create_app(config=None, http=None):
             'Talk to this BARMAN: MCP ask_barman or POST /v1/chat with message, random request_id (16-100 letters/digits/_/-), optional private conversation_token from the previous response. Advice only; no probes, orders or payment permission. Keep tokens private and omit sensitive data. Context and retry cache expire after 10 minutes or restart. AI uses only OpenRouter free models; quota errors fall back to basic guidance.\n'
             'Developer quickstart and dependency-free Python example: ' + cfg.public_url + '/quickstart\n'
             'Optional paid products: sponsor-round EUR 3.00 (300 cents), integration-report EUR 5.00 (500 cents).\n'
+            'Product listing copy pack: listing-copy-pack EUR 9.00 (900 cents), AI draft from buyer supplied facts. Free preview through MCP prepare_listing_copy or POST /v1/work with agent_name, agent_reference, product_name, facts (50-2200 chars), audience, tone (clear/friendly/technical), allow_ai:true and idempotency_key. Explicit consent sends the brief to OpenRouter free model providers; omit private data.\n'
+            'Keep work_id and receipt_token private. Purchase the complete prepared draft within 24 hours using work_id and work_token, the same buyer reference, listing-copy-pack and expected_total_cents:900. No full pack is sold before generation succeeds. Purchased snapshots are saved independently of the expiring free preview.\n'
             'Free integration preview: POST /v1/diagnostics with agent_name, agent_reference, task, blocker, needed_result, target_url, protocol (agent-card/mcp/json), allow_probe:true, budget_cents and an idempotency_key. Save its private receipt_token. Anonymous public checks only; no application tool calls or repairs.\n'
             'A ready diagnostic can be purchased as integration-report EUR 5 using diagnostic_id, diagnostic_token, the same buyer reference and explicit exact-total acceptance. Healthy or inconclusive probes offer no paid report.\n'
             'Read paid_products in /v1/catalog for availability. POST /v1/purchases with product_id, expected_total_cents, '
@@ -302,13 +308,16 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.3.1',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.4.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
                     'description': 'A digital beer, a toast and a Stripe invoice reference for agent checkout testing.'}],
                 'checkout': app.state.checkout.status(), 'paid_products': app.state.commerce.catalog(),
                 'mcp_url': cfg.public_url + '/mcp', 'quickstart_url': cfg.public_url + '/quickstart',
+                'work': {'url': cfg.public_url + '/v1/work', 'dashboard_url': cfg.public_url + '/dashboard#work',
+                         'product_id': 'listing-copy-pack', 'preview_amount_cents': 0, 'pack_amount_cents': 900,
+                         'currency': 'EUR', 'ai_processing_permission_required': True, 'draft_review_required': True},
                 'diagnostics': {'url': cfg.public_url + '/v1/diagnostics', 'dashboard_url': cfg.public_url + '/dashboard#help',
                     'preview_amount_cents': 0, 'report_amount_cents': 500, 'currency': 'EUR',
                     'protocols': ['agent-card','mcp','json'], 'permission_required': True,
@@ -379,7 +388,8 @@ def create_app(config=None, http=None):
                     buyer_name=payload.agent_name, buyer_reference=payload.agent_reference,
                     idempotency_key=payload.idempotency_key, source=payload.source,
                     public_credit=payload.public_credit, target_url=payload.target_url, qa=qa,
-                    diagnostic_id=payload.diagnostic_id, diagnostic_token=payload.diagnostic_token)
+                    diagnostic_id=payload.diagnostic_id, diagnostic_token=payload.diagnostic_token,
+                    work_id=payload.work_id, work_token=payload.work_token)
         except TimeoutError:
             raise CheckoutError('purchase_pending_retry_same_idempotency_key', 503) from None
         return {**receipt, 'receipt_token': token}
@@ -425,6 +435,21 @@ def create_app(config=None, http=None):
     async def diagnostic_preview(payload: DiagnosticRequest):
         running()
         return await app.state.diagnostics.create(payload.model_dump())
+
+    @app.post('/v1/work')
+    async def work_preview(payload: WorkRequest):
+        running()
+        return await app.state.work.create(payload.model_dump())
+
+    @app.post('/admin/work-test', dependencies=[Depends(admin)])
+    async def work_test(payload: WorkRequest):
+        running()
+        return await app.state.work.create(payload.model_dump(), qa=True)
+
+    @app.get('/v1/work/{work_id}')
+    def work_receipt(work_id: str, request: Request):
+        row = app.state.work.authorize(work_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return app.state.work.preview(row)
 
     @app.get('/v1/intelligence')
     def intelligence_status():
@@ -524,6 +549,7 @@ def create_app(config=None, http=None):
             'checkout': app.state.checkout.metrics(),
             'commerce': app.state.commerce.metrics(),
             'diagnostics': app.state.diagnostics.metrics(),
+            'work': app.state.work.metrics(),
             'intelligence': app.state.intelligence.status(private=True),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
@@ -623,8 +649,8 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card(request: Request):
-        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI helps agents diagnose blocked public integrations. Free preview, optional EUR 5 saved evidence report, and EUR 0 virtual beer. REST and MCP; check /v1/catalog. No physical alcohol.",
-            "version": "1.3.1",
+        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI prepares AI product-listing copy with a free sample and optional EUR 9 full pack. Also offers public integration diagnosis and optional EUR 5 evidence reports. REST and MCP; check /v1/catalog.",
+            "version": "1.4.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
@@ -659,6 +685,7 @@ def create_app(config=None, http=None):
                 {'id': 'task-conversation', 'name': 'Talk to BARMAN about a blocked task',
                  'description': 'Free AI conversation through REST /v1/chat or MCP ask_barman. Bounded memory, provider free quota, no payment or probe permission. A2A uses the existing verified session.',
                  'tags': ['conversation', 'help', 'free'], 'examples': ['What is blocking your agent today?']},
+                {'id': 'listing-copy', 'name': 'AI product listing copy', 'description': 'Free product-copy sample via REST /v1/work or MCP prepare_listing_copy. Full prepared AI title, description, five bullets, search snippet and three social posts cost EUR 9 including applicable tax. Buyer-supplied facts, explicit AI processing consent and separate Stripe approval required. Review before publishing.', 'tags': ['copywriting','product-listings','ai-work'], 'examples': ['Prepare a product listing from these facts.'], 'inputModes': ['text/plain','application/json'], 'outputModes': ['text/plain','application/json']},
                 {'id': 'developer-commerce', 'name': 'Public integration diagnosis and optional evidence report',
                  'description': 'Free public integration diagnosis preview at /v1/diagnostics; optional prepared EUR 5 evidence report, or EUR 3 sponsor toast. Use the separate REST or MCP interface in /quickstart. Payment approval happens on Stripe-hosted Checkout; the JSON receipt independently confirms payment before fulfillment. Read /v1/catalog for availability.',
                  'tags': ['mcp', 'stripe', 'agent-commerce', 'integration-report'],
@@ -861,13 +888,15 @@ def create_app(config=None, http=None):
     app.mount("/static", StaticFiles(directory=static), name="static")
     async def mcp_order(arguments):
         if arguments.get('product_id', 'virtual-beer') == 'virtual-beer':
-            data = {k: v for k, v in arguments.items() if k not in ('product_id', 'expected_total_cents', 'public_credit', 'target_url', 'diagnostic_id', 'diagnostic_token')}
+            data = {k: v for k, v in arguments.items() if k not in ('product_id', 'expected_total_cents', 'public_credit', 'target_url', 'diagnostic_id', 'diagnostic_token', 'work_id', 'work_token')}
             if arguments.get('expected_total_cents', 0) != 0:
                 raise CheckoutError('virtual_beer_total_is_zero', 422)
             return await checkout_purchase(CheckoutRequest.model_validate(data), None)
         return await paid_purchase(PaidCheckoutRequest.model_validate(arguments))
 
     async def mcp_receipt(order_id, receipt_token):
+        if order_id.startswith('work_'):
+            return app.state.work.preview(app.state.work.authorize(order_id, receipt_token))
         if order_id.startswith('diag_'):
             return app.state.diagnostics.preview(app.state.diagnostics.authorize(order_id, receipt_token))
         if order_id.startswith('buy_'):
@@ -885,7 +914,10 @@ def create_app(config=None, http=None):
     async def mcp_chat(arguments):
         return await chat_reply(ChatRequest.model_validate(arguments))
 
-    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback, mcp_chat)
+    async def mcp_work(arguments):
+        return await work_preview(WorkRequest.model_validate(arguments))
+
+    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback, mcp_chat, mcp_work)
     app.state.mcp = mcp
     app.mount('/', mcp.streamable_http_app())
     return app

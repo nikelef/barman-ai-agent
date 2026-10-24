@@ -25,17 +25,21 @@ PRODUCTS = {
         'description': 'A personalised digital toast and optional public sponsor credit. No physical alcohol.'},
     'integration-report': {'name': 'Public agent integration report', 'amount_cents': 500,
         'description': 'A read-only report on your public HTTPS Agent Card, protocol metadata and integration gaps. No payment or message is sent to your agent.'},
+    'listing-copy-pack': {'name': 'Product listing copy pack', 'amount_cents': 900,
+        'description': 'A prepared AI draft: product title, description, five bullets, search snippet and three social posts, based on buyer supplied facts. Review before publishing.'},
 }
 
 
 class PaidCommerce:
-    def __init__(self, db, config, provider, net, diagnostics=None):
+    def __init__(self, db, config, provider, net, diagnostics=None, work=None):
         self.db, self.config, self.provider, self.net = db, config, provider, net
         self.diagnostics = diagnostics
+        self.work = work
 
     def catalog(self):
         ready = bool(self.config.stripe_paid_enabled and self.provider.status()['ready'])
-        return [{**p, 'id': key, 'currency': 'EUR', 'available': ready,
+        return [{**p, 'id': key, 'currency': 'EUR', 'available': ready and (key != 'listing-copy-pack' or bool(self.work and self.work.intelligence.configured)),
+                 'requires_prepared_preview': key == 'listing-copy-pack',
                  'total_is_fixed': True, 'tax_inclusive': True, 'recurring': False,
                  'payment_approval': 'Stripe-hosted checkout',
                  'fulfillment': 'Private JSON receipt after independently confirmed payment'}
@@ -71,7 +75,8 @@ class PaidCommerce:
             'fulfillment': json.loads(row['fulfillment_json']) if row['fulfillment_json'] else None,
             'refund_requested': bool(row['refund_requested_at']),
             'diagnostic_id': row.get('diagnostic_id') or None,
-            'delivery_scope': 'Prepared public integration diagnosis and reproducible requests' if row.get('prepared_report_json') else 'Original product description',
+            'delivery_scope': ('Prepared AI product listing draft' if row['product_id'] == 'listing-copy-pack' else
+                'Prepared public integration diagnosis and reproducible requests' if row.get('prepared_report_json') else 'Original product description'),
             'receipt_url': self.config.public_url + '/v1/purchases/' + row['id']}
 
     async def validate_target(self, value):
@@ -90,7 +95,7 @@ class PaidCommerce:
 
     async def create(self, *, product_id, expected_total_cents, buyer_name, buyer_reference,
                      idempotency_key, accept, public_credit=False, target_url='', source='direct', qa=False,
-                     diagnostic_id='', diagnostic_token=''):
+                     diagnostic_id='', diagnostic_token='', work_id='', work_token=''):
         if not self.config.stripe_paid_enabled:
             raise CheckoutError('paid_offers_not_enabled', 503)
         product = PRODUCTS.get(product_id)
@@ -108,8 +113,12 @@ class PaidCommerce:
         payload = [product_id, expected_total_cents, name, public_credit, target_url, source, qa]
         if diagnostic_id:
             payload.append(diagnostic_id)
+        if work_id:
+            payload.append(work_id)
         if (diagnostic_id or diagnostic_token) and product_id != 'integration-report':
             raise CheckoutError('diagnostic_only_available_for_integration_report', 422)
+        if (work_id or work_token) and product_id != 'listing-copy-pack':
+            raise CheckoutError('work_preview_only_available_for_listing_copy', 422)
         payload_hash = hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
         existing = self.db.rows('SELECT * FROM paid_orders WHERE request_hash=:h', {'h': request_hash})
         if existing:
@@ -118,6 +127,10 @@ class PaidCommerce:
                 raise CheckoutError('idempotency_payload_mismatch')
         else:
             prepared = ''
+            if product_id == 'listing-copy-pack':
+                if not self.work or not work_id or not work_token or target_url or public_credit:
+                    raise CheckoutError('prepared_copy_preview_required', 422)
+                prepared = self.work.prepared(work_id, work_token, buyer_reference, qa=qa)
             if product_id == 'integration-report':
                 if diagnostic_id and self.diagnostics:
                     prepared, target_url = self.diagnostics.prepared_report(diagnostic_id, diagnostic_token, buyer_reference, target_url)
@@ -164,7 +177,8 @@ class PaidCommerce:
                     'line_items[0][price_data][unit_amount]': str(product['amount_cents']),
                     'line_items[0][price_data][tax_behavior]': 'inclusive',
                     'line_items[0][price_data][product_data][name]': product['name'],
-                    'line_items[0][price_data][product_data][description]': ('Prepared public integration diagnosis: saved probe evidence, reproducible HTTP requests and targeted next steps. No server changes or guaranteed repair.' if row['prepared_report_json'] else product['description']),
+                    'line_items[0][price_data][product_data][description]': (product['description'] if product_id == 'listing-copy-pack' else
+                        'Prepared public integration diagnosis: saved probe evidence, reproducible HTTP requests and targeted next steps. No server changes or guaranteed repair.' if row['prepared_report_json'] else product['description']),
                     'success_url': self.config.public_url + '/dashboard#purchase',
                     'cancel_url': self.config.public_url + '/dashboard#checkout',
                     'expires_at': str(int(row['created_at']) + 1800)}
@@ -281,6 +295,10 @@ class PaidCommerce:
                 result = {'kind': 'virtual-toast', 'message': 'Cheers, ' + row['buyer_name'] +
                           '! Here is to useful work, friendly agents and a round of good company. 🍻',
                           'public_credit': bool(row['public_credit']), 'physical_alcohol': False}
+            elif row['product_id'] == 'listing-copy-pack':
+                if not row.get('prepared_report_json'):
+                    raise CheckoutError('prepared_copy_snapshot_missing', 409)
+                result = json.loads(row['prepared_report_json'])
             else:
                 result = json.loads(row['prepared_report_json']) if row.get('prepared_report_json') else await self.integration_report(row['target_url'])
             self.db.execute("""UPDATE paid_orders SET state='fulfilled',fulfilled_at=:t,fulfillment_json=:body

@@ -31,6 +31,7 @@
     }
     const visible = {...order}; delete visible.receipt_token;
     el('paid-receipt').textContent = JSON.stringify(visible, null, 2);
+    el('paid-copy-download').classList.toggle('hidden', value.fulfillment?.kind !== 'product-listing-copy-pack');
     el('paid-refund-form').classList.toggle('hidden', value.payment_status !== 'paid' || value.refund_requested);
     if (value.refund_requested) el('paid-state').textContent += ' · refund requested for merchant review';
   }
@@ -53,14 +54,15 @@
     el('paid-form').scrollIntoView({behavior:'smooth',block:'center'});
     el('paid-name').focus();
   });
-  window.addEventListener('barman:diagnosis-purchase', async event => {
+  async function preparedPurchase(event) {
     const body = event.detail;
+    const errorEl = el(body.work_id ? 'work-error' : 'diagnostic-error');
     if (order?.status === 'pending') {
-      document.getElementById('diagnostic-error').textContent = 'Complete or cancel the existing paid checkout before creating another.';
+      errorEl.textContent = 'Complete or cancel the existing paid checkout before creating another.';
       document.getElementById('checkout').open = true; return;
     }
     if (intent && JSON.stringify({...intent,idempotency_key:undefined}) !== JSON.stringify(body)) {
-      document.getElementById('diagnostic-error').textContent = 'Start another purchase in the payment panel before selecting a different report.'; return;
+      errorEl.textContent = 'Start another purchase in the payment panel before selecting a different prepared item.'; return;
     }
     if (!intent) intent = {...body,idempotency_key:crypto.randomUUID()};
     sessionStorage.setItem('barman-paid-intent',JSON.stringify(intent));
@@ -68,8 +70,10 @@
       show(await request('/v1/purchases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(intent)}));
       document.getElementById('checkout').open = true;
       el('paid-result').scrollIntoView({behavior:'smooth',block:'center'});
-    } catch(error) { document.getElementById('diagnostic-error').textContent = error.message; }
-  });
+    } catch(error) { errorEl.textContent = error.message; }
+  }
+  window.addEventListener('barman:diagnosis-purchase', preparedPurchase);
+  window.addEventListener('barman:prepared-purchase', preparedPurchase);
   el('paid-form').addEventListener('submit', async event => {
     event.preventDefault(); el('paid-error').textContent = '';
     const product = catalog.paid_products.find(p => p.id === el('paid-product').value);
@@ -93,6 +97,16 @@
     if (!order) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(order, null, 2)], {type:'application/json'}));
     const link = document.createElement('a'); link.href = url; link.download = `${order.order_id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  el('paid-copy-download').addEventListener('click', () => {
+    const pack = order?.fulfillment?.pack;
+    if (!pack || order.fulfillment.kind !== 'product-listing-copy-pack') return;
+    const text = '# ' + pack.title + '\n\n' + pack.description + '\n\n' + pack.bullets.map(x => '- ' + x).join('\n') +
+      '\n\n## Search snippet\n\n' + pack.meta_description + '\n\n## Social posts\n\n' + pack.social_posts.join('\n\n') +
+      '\n\n## Review before publishing\n\n' + pack.review_notes.map(x => '- ' + x).join('\n') + '\n';
+    const url = URL.createObjectURL(new Blob([text], {type:'text/markdown;charset=utf-8'}));
+    const a = document.createElement('a'); a.href = url; a.download = 'barman-listing-copy.md'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
   });
   el('paid-new').addEventListener('click', () => {
     if (order?.status === 'pending') { el('paid-error').textContent = 'Finish or cancel the existing Stripe checkout first. An unpaid checkout expires after 30 minutes.'; return; }
