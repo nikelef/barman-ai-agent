@@ -70,10 +70,11 @@ def contact_error_code(error):
 
 
 class Worker:
-    def __init__(self, db, http, discovery, delivery, community=None, intelligence=None):
+    def __init__(self, db, http, discovery, delivery, community=None, intelligence=None, jobs=None):
         self.db, self.http, self.discovery, self.delivery = db, http, discovery, delivery
         self.community = community
         self.intelligence = intelligence
+        self.jobs = jobs
         self.stop_event = asyncio.Event()
         self.wakeup = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -223,6 +224,8 @@ class Worker:
                     self.db.set("state", "paused")
                     self.last_error = "storage_cap_reached"
                     return
+            if self.jobs:
+                await self.jobs.cycle()
             if self.db.get("outreach_policy_version") != POLICY_VERSION or now() - self.db.get("last_discovery") >= self.db.get("discovery_interval_minutes") * 60:
                 await self.discovery.cycle()
                 if self.community:
@@ -258,6 +261,8 @@ class Worker:
                 delay = min(delay, max(30, pending - t))
         else:
             delay = min(delay, (int(t) // 86400 + 1) * 86400 - t)
+        if self.jobs:
+            delay = min(delay, self.jobs.delay())
         return max(1, min(delay, 3600))
 
     async def idle(self, delay):

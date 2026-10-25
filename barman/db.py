@@ -25,6 +25,7 @@ DEFAULTS = {
     "cloud_scheduler_last_run": 0, "cloud_scheduler_status": "pending",
     "community_enabled": True, "community_cursor": "", "community_announcement": "",
     "community_room_ready": False, "community_last_poll": 0, "community_status": "not_configured",
+    "jobs_enabled": False, "jobs_interval_minutes": 60, "jobs_agent_kid": "",
 }
 
 

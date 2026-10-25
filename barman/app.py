@@ -32,6 +32,7 @@ from .commerce import PaidCommerce
 from .mcp_server import build_mcp
 from .intelligence import Intelligence, ChatRequest
 from .work import WorkDesk, WorkRequest
+from .jobs import JobScout
 
 
 class VerifyRequest(BaseModel):
@@ -57,6 +58,9 @@ class SettingsRequest(BaseModel):
     tagline: str | None = Field(None, max_length=160)
     sources: list[str] | None = Field(None, max_length=8)
     seed_cards: list[str] | None = Field(None, max_length=50)
+    jobs_enabled: bool | None = None
+    jobs_interval_minutes: int | None = Field(None, ge=60, le=1440)
+    jobs_agent_kid: str | None = Field(None, pattern=r'^(?:agent-[a-f0-9]{6,40})?$')
 
 
 class LoginRequest(BaseModel):
@@ -130,7 +134,9 @@ def create_app(config=None, http=None):
         delivery = Delivery(db)
         intelligence = Intelligence(db, cfg)
         community = Community(db, net, cfg, delivery, intelligence)
-        worker = Worker(db, net, discovery, delivery, community, intelligence)
+        jobs = JobScout(db, net, intelligence)
+        worker = Worker(db, net, discovery, delivery, community, intelligence, jobs)
+        app.state.jobs = jobs
         app.state.intelligence = intelligence
         app.state.config, app.state.db, app.state.net = cfg, db, net
         app.state.discovery, app.state.delivery, app.state.worker = discovery, delivery, worker
@@ -158,7 +164,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.4.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.5.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -308,7 +314,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.4.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.5.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -550,6 +556,7 @@ def create_app(config=None, http=None):
             'commerce': app.state.commerce.metrics(),
             'diagnostics': app.state.diagnostics.metrics(),
             'work': app.state.work.metrics(),
+            'jobs': app.state.jobs.status(),
             'intelligence': app.state.intelligence.status(private=True),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
@@ -578,6 +585,10 @@ def create_app(config=None, http=None):
             beers,paid_purchases,first_delivery,last_delivery,summary,target_kind,social_score FROM agents
             ORDER BY beers DESC,category,name LIMIT 100""")
 
+    @app.get('/admin/jobs', dependencies=[Depends(admin)])
+    def jobs_status():
+        return app.state.jobs.status(private=True)
+
     @app.get("/admin/settings", dependencies=[Depends(admin)])
     def settings():
         return {k: app.state.db.get(k) for k in SettingsRequest.model_fields}
@@ -585,6 +596,10 @@ def create_app(config=None, http=None):
     @app.patch("/admin/settings", dependencies=[Depends(admin)])
     def update_settings(payload: SettingsRequest):
         values = payload.model_dump(exclude_none=True)
+        if any(k.startswith('jobs_') for k in values):
+            snapshot = app.state.jobs.snapshot()
+            snapshot.update(last_scan=0, claim_check_at=0)
+            app.state.db.set('jobs_snapshot_v1', snapshot)
         for field in ("sources", "seed_cards"):
             if field in values:
                 values[field] = list(dict.fromkeys(canonical_url(u) for u in values[field]))
@@ -650,7 +665,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI prepares AI product-listing copy with a free sample and optional EUR 9 full pack. Also offers public integration diagnosis and optional EUR 5 evidence reports. REST and MCP; check /v1/catalog.",
-            "version": "1.4.0",
+            "version": "1.5.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
