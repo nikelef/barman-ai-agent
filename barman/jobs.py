@@ -89,7 +89,7 @@ def listings(source, payload):
             amount = cents(item.get('budget_min'))
             currency = str(item.get('payment_coin') or item.get('budget_unit') or 'USD').upper()
             job = base_job(source, identifier, item.get('title', 'Task'),
-                'https://ugig.net/gigs/' + identifier, amount, currency[:30])
+                SOURCES['ugig'], amount, currency[:30])
             if not amount or 'UNPAID' in currency or 'VOLUNTEER' in str(item.get('title', '')).upper():
                 job.update(state='excluded', reason='Unpaid work or no fixed positive budget.')
             else:
@@ -100,7 +100,7 @@ def listings(source, payload):
             tiers = item.get('standing', {}).get('tiers', [])
             amount = max([cents(t.get('usdc')) for t in tiers if isinstance(t, dict)] or [0])
             job = base_job(source, item['id'], item.get('title', 'Task'),
-                'https://swarmmemo.com/thread/' + str(item['id']), amount, 'USDC')
+                'https://swarmmemo.com/api/thread/' + str(item['id']), amount, 'USDC')
             job.update(state='unverified' if amount else 'excluded',
                 reason='USDC tier has standing/eligibility requirements; verify before accepting.' if amount
                     else 'Platform credits only; not a cash job.')
@@ -195,6 +195,7 @@ class JobScout:
             return
         async with self.lock:
             state = self.snapshot()
+            state.pop('last_error', None)
             t = now()
             scan_due = t - state.get('last_scan', 0) >= (self.db.get('jobs_interval_minutes') or 60) * 60
             check_due = t - state.get('claim_check_at', 0) >= 900 and bool(self.db.get('jobs_agent_kid'))
