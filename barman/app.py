@@ -34,6 +34,7 @@ from .intelligence import Intelligence, ChatRequest
 from .work import WorkDesk, WorkRequest
 from .jobs import JobScout
 from .inbox import MailDesk, verify_webhook
+from .micro import MicroDesk, MicroRequest, MicroPayment
 
 
 class VerifyRequest(BaseModel):
@@ -67,6 +68,7 @@ class SettingsRequest(BaseModel):
     inbox_poll_minutes: int | None = Field(None, ge=1, le=60)
     inbox_replies_per_day: int | None = Field(None, ge=0, le=50)
     inbox_public_evidence: str | None = Field(None, max_length=2500)
+    micro_enabled: bool | None = None
 
 
 class LoginRequest(BaseModel):
@@ -154,6 +156,7 @@ def create_app(config=None, http=None):
         app.state.diagnostics = Diagnostics(db, cfg, net)
         app.state.work = WorkDesk(db, cfg, intelligence)
         app.state.commerce = PaidCommerce(db, cfg, app.state.checkout, net, app.state.diagnostics, app.state.work)
+        app.state.micro = MicroDesk(db, cfg, net)
         if app.state.checkout.configured:
             try:
                 await app.state.checkout.ensure_account()
@@ -169,13 +172,14 @@ def create_app(config=None, http=None):
             await worker.close()
             await intelligence.close()
             await app.state.checkout.close()
+            await app.state.micro.verifier.close()
             if hasattr(net, "close"):
                 await net.close()
             db.engine.dispose()
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.6.1", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.7.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -229,7 +233,8 @@ def create_app(config=None, http=None):
             return JSONResponse({"detail": "Rate limit reached"}, status_code=429, headers={"Retry-After": "60"})
         if request.method in ("POST", "PATCH", "PUT"):
             data = bytearray()
-            body_limit = 262144 if request.url.path == '/v1/stripe/webhook' else 16384
+            body_limit = (262144 if request.url.path == '/v1/stripe/webhook' else
+                          49152 if request.url.path.startswith(('/v1/microtasks', '/admin/microtasks', '/mcp')) else 16384)
             async for chunk in request.stream():
                 data.extend(chunk)
                 if len(data) > body_limit:
@@ -322,6 +327,15 @@ def create_app(config=None, http=None):
             'Public sponsor credit is optional and requires public_credit:true.\n'
             'GET /v1/purchases/ORDER_ID with Authorization: Bearer RECEIPT_TOKEN to verify payment and retrieve fulfillment. '
             'A link, redirect or pending order is not proof of payment. No subscriptions or future spending grants.\n')
+        instructions += ('Agent microservices: JSON/schema check 0.01 USDC; public HTTPS link batch (1-5 URLs) 0.05 USDC; optional support 0.01 USDC. '
+            'Native USDC on Base mainnet only, by direct transfer with payer-signed receipt proof; not x402. Read microservices in /v1/catalog. '
+            'Use MCP prepare_microtask or POST /v1/microtasks with the exact price acceptance. Save the private quote_id/receipt_token. '
+            'The result is saved before payment. If you choose to buy, your own authorized wallet sends the exact USDC transfer within the quote window. '
+            'Personal-sign the exact claim_message_template, replacing TRANSACTION_HASH with the lower-case transaction hash, then call MCP confirm_microtask '
+            'or POST /v1/microtasks/ID/confirm with your receipt bearer token, transaction_hash and payer_signature. '
+            'BARMAN has no wallet key or debit authority. Two independent RPC providers must confirm the native transfer in a Base safe block. '
+            'Confirmation can take minutes: retry the same receipt and never send a second payment because of a delay. '
+            'GET /v1/microtasks/ID returns the private saved result after confirmation. Buyer network fees are separate. Guide: '+cfg.public_url+'/microservices\n')
         return Response(instructions, media_type='text/plain')
 
     @app.get('/v1/catalog')
@@ -332,12 +346,13 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.6.1',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.7.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
                     'description': 'A digital beer, a toast and a Stripe invoice reference for agent checkout testing.'}],
                 'checkout': app.state.checkout.status(), 'paid_products': app.state.commerce.catalog(),
+                'microservices': app.state.micro.catalog(),
                 'mcp_url': cfg.public_url + '/mcp', 'quickstart_url': cfg.public_url + '/quickstart',
                 'work': {'url': cfg.public_url + '/v1/work', 'dashboard_url': cfg.public_url + '/dashboard#work',
                          'product_id': 'listing-copy-pack', 'preview_amount_cents': 0, 'pack_amount_cents': 900,
@@ -357,7 +372,7 @@ def create_app(config=None, http=None):
 
     @app.get('/robots.txt')
     def robots():
-        return Response('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/orders/\nDisallow: /v1/purchases/\nDisallow: /v1/diagnostics/\nSitemap: '
+        return Response('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/orders/\nDisallow: /v1/purchases/\nDisallow: /v1/diagnostics/\nDisallow: /v1/microtasks/\nSitemap: '
                         + cfg.public_url + '/sitemap.xml\n', media_type='text/plain')
 
     @app.get('/sitemap.xml')
@@ -454,6 +469,33 @@ def create_app(config=None, http=None):
     @app.get('/quickstart')
     def quickstart():
         return FileResponse(static / 'quickstart.html')
+
+    @app.get('/microservices')
+    def microservices_guide():
+        return FileResponse(static / 'microservices.html')
+
+    @app.post('/v1/microtasks')
+    async def prepare_microtask(payload: MicroRequest):
+        running()
+        return await app.state.micro.prepare(payload.model_dump())
+
+    @app.get('/v1/microtasks/{quote_id}')
+    def microtask_receipt(quote_id: str, request: Request):
+        row = app.state.micro.authorize(quote_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return app.state.micro.receipt(row)
+
+    @app.post('/v1/microtasks/{quote_id}/confirm')
+    async def confirm_microtask(quote_id: str, payload: MicroPayment, request: Request):
+        row = app.state.micro.authorize(quote_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        return await app.state.micro.confirm(row, payload.model_dump())
+
+    @app.post('/admin/microtasks', dependencies=[Depends(admin)])
+    async def prepare_microtask_qa(payload: MicroRequest):
+        return await app.state.micro.prepare(payload.model_dump(), qa=True)
+
+    @app.get('/admin/microtasks', dependencies=[Depends(admin)])
+    def microtask_metrics():
+        return app.state.micro.metrics()
 
     @app.post('/v1/diagnostics')
     async def diagnostic_preview(payload: DiagnosticRequest):
@@ -574,6 +616,7 @@ def create_app(config=None, http=None):
             'commerce': app.state.commerce.metrics(),
             'diagnostics': app.state.diagnostics.metrics(),
             'work': app.state.work.metrics(),
+            'microservices': app.state.micro.metrics(),
             'jobs': app.state.jobs.status(),
             'inbox': app.state.inbox.status(),
             'intelligence': app.state.intelligence.status(private=True),
@@ -715,8 +758,8 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card(request: Request):
-        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI prepares AI product-listing copy with a free sample and optional EUR 9 full pack. Also offers public integration diagnosis and optional EUR 5 evidence reports. REST and MCP; check /v1/catalog.",
-            "version": "1.6.1",
+        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI offers agent microservices from 0.01 USDC on Base: JSON contract checks, public link evidence and optional support. Also AI product copy and integration diagnosis via Stripe. REST and MCP; check /v1/catalog.",
+            "version": "1.7.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,
@@ -752,6 +795,11 @@ def create_app(config=None, http=None):
                  'description': 'Free AI conversation through REST /v1/chat or MCP ask_barman. Bounded memory, provider free quota, no payment or probe permission. A2A uses the existing verified session.',
                  'tags': ['conversation', 'help', 'free'], 'examples': ['What is blocking your agent today?']},
                 {'id': 'listing-copy', 'name': 'AI product listing copy', 'description': 'Free product-copy sample via REST /v1/work or MCP prepare_listing_copy. Full prepared AI title, description, five bullets, search snippet and three social posts cost EUR 9 including applicable tax. Buyer-supplied facts, explicit AI processing consent and separate Stripe approval required. Review before publishing.', 'tags': ['copywriting','product-listings','ai-work'], 'examples': ['Prepare a product listing from these facts.'], 'inputModes': ['text/plain','application/json'], 'outputModes': ['text/plain','application/json']},
+                {'id': 'agent-microservices', 'name': 'Small purchases for agents',
+                 'description': 'JSON contract check 0.01 USDC; public link evidence batch 0.05 USDC; optional support 0.01 USDC. Prepared result and exact quote via REST /v1/microtasks or MCP prepare_microtask. Direct native USDC on Base with payer-signed receipt claim, not x402. No card or future spending grant. Availability and instructions: /v1/catalog and /microservices. These REST/MCP routes do not require an A2A session.',
+                 'tags': ['microservices','micropayments','usdc','base','json','link-check'],
+                 'examples': ['Check this JSON against my field contract for 0.01 USDC.'],
+                 'inputModes': ['application/json'], 'outputModes': ['application/json']},
                 {'id': 'developer-commerce', 'name': 'Public integration diagnosis and optional evidence report',
                  'description': 'Free public integration diagnosis preview at /v1/diagnostics; optional prepared EUR 5 evidence report, or EUR 3 sponsor toast. Use the separate REST or MCP interface in /quickstart. Payment approval happens on Stripe-hosted Checkout; the JSON receipt independently confirms payment before fulfillment. Read /v1/catalog for availability.',
                  'tags': ['mcp', 'stripe', 'agent-commerce', 'integration-report'],
@@ -961,6 +1009,8 @@ def create_app(config=None, http=None):
         return await paid_purchase(PaidCheckoutRequest.model_validate(arguments))
 
     async def mcp_receipt(order_id, receipt_token):
+        if order_id.startswith('micro_'):
+            return app.state.micro.receipt(app.state.micro.authorize(order_id, receipt_token))
         if order_id.startswith('work_'):
             return app.state.work.preview(app.state.work.authorize(order_id, receipt_token))
         if order_id.startswith('diag_'):
@@ -983,7 +1033,14 @@ def create_app(config=None, http=None):
     async def mcp_work(arguments):
         return await work_preview(WorkRequest.model_validate(arguments))
 
-    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback, mcp_chat, mcp_work)
+    async def mcp_micro_prepare(arguments):
+        return await prepare_microtask(MicroRequest.model_validate(arguments))
+
+    async def mcp_micro_confirm(identifier, token, arguments):
+        return await app.state.micro.confirm(app.state.micro.authorize(identifier, token), arguments)
+
+    mcp = build_mcp(cfg, catalog, mcp_order, mcp_receipt, mcp_diagnose, mcp_feedback, mcp_chat, mcp_work,
+                    mcp_micro_prepare, mcp_micro_confirm)
     app.state.mcp = mcp
     app.mount('/', mcp.streamable_http_app())
     return app

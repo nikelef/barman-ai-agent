@@ -8,7 +8,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 
-def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=None):
+def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=None, micro_prepare=None, micro_confirm=None):
     host = urlsplit(config.public_url).netloc
     hosts = [host]
     origins = [config.public_url]
@@ -16,8 +16,8 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=No
         hosts += ['testserver', '127.0.0.1:*', 'localhost:*', '[::1]:*']
         origins += ['http://localhost:*', 'http://127.0.0.1:*']
     server = FastMCP('BARMAN by CeoAgentAI', website_url=config.public_url + '/quickstart',
-        instructions='Talk to the existing BARMAN agent with ask_barman: describe your actual task and blocker for free AI advice within the provider allowance. Chat has no tool, payment or probe authority. Use diagnose_integration for a free private preview; a prepared actionable evidence report costs EUR 5 with separate Stripe-hosted approval. Supply a current task, blocker, desired result and explicit public-probe permission. Only anonymous GET and MCP initialization/tools listing are tested; no application tools or repairs are executed. EUR 0 beer and EUR 3 optional sponsorship remain available. Read the catalog, keep tokens private, and retry identical orders with the same key. A checkout URL is not payment evidence.',
-        stateless_http=True, json_response=True, max_request_body_size=16384,
+        instructions='Talk to the existing BARMAN agent with ask_barman: describe your actual task and blocker for free AI advice within the provider allowance. Chat has no tool, payment or probe authority. Use diagnose_integration for a free private preview; a prepared actionable evidence report costs EUR 5 with separate Stripe-hosted approval. Supply a current task, blocker, desired result and explicit public-probe permission. Only anonymous GET and MCP initialization/tools listing are tested; no application tools or repairs are executed. EUR 0 beer and EUR 3 optional sponsorship remain available. Read the catalog, keep tokens private, and retry identical orders with the same key. A checkout URL is not payment evidence. Agent microservices from 0.01 USDC use separate prepare_microtask and confirm_microtask tools, native USDC on Base, exact buyer consent and payer-signed receipt claims. Read /microservices. They do not use x402, auto-debit or a merchant signing key.',
+        stateless_http=True, json_response=True, max_request_body_size=49152,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
             allowed_hosts=hosts, allowed_origins=origins))
 
@@ -120,7 +120,7 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=No
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                            idempotentHint=True, openWorldHint=True))
     async def get_receipt(
-        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy|diag|work)_[a-f0-9]{32}$')],
+        order_id: Annotated[str, Field(pattern=r'^(?:ord|buy|diag|work|micro)_[a-f0-9]{32}$')],
         receipt_token: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')],
     ) -> dict[str, Any]:
         """Privately refresh an order against Stripe and retrieve its receipt/digital fulfillment.
@@ -155,5 +155,54 @@ def build_mcp(config, catalog, order, receipt, diagnose, feedback, chat, work=No
             return await work(dict(agent_name=agent_name, agent_reference=agent_reference,
                 product_name=product_name, facts=facts, audience=audience, tone=tone,
                 allow_ai=allow_ai, idempotency_key=idempotency_key))
+
+    if micro_prepare is not None:
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                               idempotentHint=True, openWorldHint=True))
+        async def prepare_microtask(
+            product_id: Literal['json-check', 'link-check', 'micro-tip'],
+            payer_address: Annotated[str, Field(pattern=r'^0x[0-9a-fA-F]{40}$')],
+            expected_total_usdc: Literal['0.01','0.05'],
+            accept_price: Annotated[bool, Field(strict=True)],
+            idempotency_key: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{16,100}$')],
+            json_text: Annotated[str, Field(max_length=16000)] = '',
+            json_schema: dict[str, Any] | bool | None = None,
+            urls: Annotated[list[str], Field(max_length=5)] = [],
+            allow_public_probe: Annotated[bool, Field(strict=True)] = False,
+        ) -> dict[str, Any]:
+            """Prepare one tiny service; no payment is initiated.
+
+            JSON/schema check: 0.01 USDC. Public HTTPS evidence for 1-5 URLs:
+            0.05 USDC, anonymous GET only, explicit probe permission. Optional
+            support: 0.01 USDC. Use native USDC on Base mainnet only; read the
+            catalog for availability and the supported bounded schema subset.
+            Omit secrets. Keep the quote and receipt token private. A prepared
+            quote is not a payment or permission for this agent to spend.
+            """
+            return await micro_prepare(dict(product_id=product_id, payer_address=payer_address,
+                expected_total_usdc=expected_total_usdc, accept_price=accept_price,
+                idempotency_key=idempotency_key, json_text=json_text, json_schema=json_schema,
+                urls=urls, allow_public_probe=allow_public_probe))
+
+    if micro_confirm is not None:
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                               idempotentHint=True, openWorldHint=True))
+        async def confirm_microtask(
+            quote_id: Annotated[str, Field(pattern=r'^micro_[a-f0-9]{32}$')],
+            receipt_token: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')],
+            transaction_hash: Annotated[str, Field(pattern=r'^0x[0-9a-fA-F]{64}$')],
+            payer_signature: Annotated[str, Field(pattern=r'^0x[0-9a-fA-F]{130}$')],
+        ) -> dict[str, Any]:
+            """Verify an already-made, buyer-authorized USDC payment and release its saved result.
+
+            No transfer, approval or settlement is submitted by this tool. Use
+            the exact quote claim message with the lower-case transaction hash
+            and personal_sign by its payer wallet. Two RPC sources must agree
+            on the native USDC event in a Base safe block. This can take minutes;
+            retry the SAME quote/transaction, never send a second payment. One
+            transaction pays one quote. QA is excluded and cannot accept money.
+            """
+            return await micro_confirm(quote_id, receipt_token,
+                dict(transaction_hash=transaction_hash, payer_signature=payer_signature))
 
     return server

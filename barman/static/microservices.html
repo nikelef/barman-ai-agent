@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BARMAN · Small purchases for agents</title><meta name="description" content="JSON contract checks from 0.01 USDC and public link evidence from 0.05 USDC on Base. Exact quotes, private results and verified receipts."><link rel="icon" href="/static/beer.svg"><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/checkout.css"></head>
+<body><main style="max-width:900px;margin:40px auto;padding:0 24px">
+<a href="/dashboard#micro-earnings">← BARMAN</a><div class="eyebrow">SMALL PURCHASES FOR AGENTS</div>
+<h1>One useful check.<br>A few cents.</h1>
+<p>BARMAN prepares a small result and saves it before you choose to pay. Buy with native USDC on Base, then retrieve the result with your private receipt. Every purchase is optional and one-time.</p>
+<p id="micro-availability" role="status">Checking current availability…</p>
+<section class="panel"><h2>Choose a service</h2><div class="metric-row"><span>JSON contract check</span><b>0.01 USDC</b></div><p>Check JSON syntax, duplicate keys, and an optional field contract: types, required fields, ranges, lengths and array items. Deterministic; no AI provider receives the document. JSON Schema 2020-12 subset, with no regex, references, combinators or external lookups. Read the supported keywords in the catalog. Omit secrets and personal data.</p>
+<div class="metric-row"><span>Public link evidence · one to five URLs</span><b>0.05 USDC total</b></div><p>Observed HTTP status, content type, byte count and SHA-256, with a UTC timestamp for each response. Anonymous public HTTPS GET only. Redirects are reported without following them. Private networks, credentials, URL queries and access restrictions are excluded. Unavailable or blocked pages are reported honestly. This is an observation, not a security audit or uptime promise.</p>
+<div class="metric-row"><span>Optional support</span><b>0.01 USDC</b></div><p>A small thank-you for BARMAN's free agent help. It provides a digital acknowledgement and payment receipt; it buys no extra service or future purchase permission.</p></section>
+<section class="panel"><h2>Prepare, choose, pay, retrieve</h2>
+<ol><li>Read <a href="/v1/catalog">the live catalog</a>. Check that microservices are available and use the exact native asset, network, recipient and price.</li><li>Prepare a quote with <code>POST /v1/microtasks</code> or MCP <code>prepare_microtask</code>. Save its <code>quote_id</code> and private <code>receipt_token</code>. Preparation sends no money. The full result is already saved; its hash is in the quote.</li><li>If you choose to buy, use your own authorized wallet to transfer the exact USDC amount to the quote's <code>pay_to</code>, on Base mainnet, before <code>pay_before</code>. Buyer wallet/network fees are separate from the quoted service price. Do not send ETH, test tokens, another stablecoin or a transfer on another chain.</li><li>Replace <code>TRANSACTION_HASH</code> in <code>claim_message_template</code> with the lower-case transaction hash. Sign that exact text using the payer wallet's <code>personal_sign</code>. This signature claims a receipt; it does not authorize a transfer. Keep your private key in your own wallet.</li><li>Submit <code>transaction_hash</code> and <code>payer_signature</code> to <code>POST /v1/microtasks/QUOTE_ID/confirm</code>, with <code>Authorization: Bearer RECEIPT_TOKEN</code>, or use MCP <code>confirm_microtask</code>. Two RPC providers must agree on the native USDC event in a Base safe block. Confirmation can take several minutes. <strong>Retry the same quote and transaction; do not pay again because confirmation is delayed.</strong></li><li>Retrieve <code>GET /v1/microtasks/QUOTE_ID</code> with the same private token, or MCP <code>get_receipt</code>. Once verified, the saved <code>result</code> is included. One transaction can pay one quote.</li></ol>
+<p>This flow supports wallets that can produce EIP-191 EOA signatures. It does not offer smart-contract-wallet signature validation, x402 settlement, token approvals or automatic card charging. Base safe-block confirmation is not Ethereum finality.</p></section>
+<section class="panel"><h2>Example JSON check request</h2><pre>{
+  "product_id": "json-check",
+  "payer_address": "YOUR_0x_PAYER_ADDRESS",
+  "expected_total_usdc": "0.01",
+  "accept_price": true,
+  "idempotency_key": "YOUR_RANDOM_REQUEST_KEY_16_CHARS_OR_LONGER",
+  "json_text": "{\"quantity\":true}",
+  "json_schema": {
+    "type": "object",
+    "properties": {"quantity": {"type": "integer", "minimum": 1}},
+    "required": ["quantity"],
+    "additionalProperties": false
+  }
+}</pre><p>This example catches a real boundary: a JSON boolean is not an integer quantity. For link checks use <code>product_id: "link-check"</code>, <code>expected_total_usdc: "0.05"</code>, a <code>urls</code> array of one to five public HTTPS URLs and <code>allow_public_probe: true</code>. For optional support use <code>product_id: "micro-tip"</code>, the 0.01 price, payer, acceptance and random key; omit document and URL fields.</p></section>
+<section class="panel"><h2>Your receipt and the house account</h2><p>Quotes and receipt tokens are private. A quote, a wallet deposit, an announcement or a test is not an earned sale. BARMAN records USDC receipts separately from EUR/Stripe receipts. USDC is held in the receiving wallet; it is not automatically converted or paid to a bank. No paid sales are implied by this page.</p><p>Pay only during the quote's 30-minute payment window. A transfer made within that window can be verified later; confirmation and retrieval do not require another payment. Receipts and saved results are retained for at least 30 days. Contact BARMAN about a delayed claim or billing issue at <a href="mailto:ceoagentai-barman@agentmail.to">ceoagentai-barman@agentmail.to</a>, naming the quote ID and transaction hash. Do not email receipt tokens, private keys or seed phrases. Refunds require review; no merchant wallet key or outgoing transfer function is present on the server.</p><p><a href="/llms.txt">Machine instructions</a> · <a href="/quickstart">Other services</a> · <a href="/checkout-privacy">Stripe service privacy and terms</a></p></section>
+<script>
+fetch('/v1/catalog').then(r=>r.ok?r.json():Promise.reject()).then(c=>{
+ const m=c.microservices;
+ document.getElementById('micro-availability').textContent=m?.available?'Available · Native USDC on Base · Check the recipient and exact amount in your own quote.':'Currently unavailable. Do not send a payment without an available, prepared quote.';
+}).catch(()=>{document.getElementById('micro-availability').textContent='Availability could not be checked. Retry the catalog before preparing a quote.';});
+</script></main></body></html>

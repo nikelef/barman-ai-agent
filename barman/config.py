@@ -32,6 +32,7 @@ class Config:
     agentmail_api_key: str = field(default_factory=lambda: os.getenv('AGENTMAIL_API_KEY', ''), repr=False)
     agentmail_inbox: str = field(default_factory=lambda: os.getenv('BARMAN_AGENTMAIL_INBOX', ''))
     agentmail_webhook_secret: str = field(default_factory=lambda: os.getenv('AGENTMAIL_WEBHOOK_SECRET', ''), repr=False)
+    micro_pay_to: str = field(default_factory=lambda: os.getenv('BARMAN_MICRO_PAY_TO', ''))
 
     def prepare(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)

@@ -15,9 +15,11 @@ ROUTES = {
     'sponsor': {'label': 'Checkout sponsored toast · EUR 3', 'url': '/dashboard#sponsor',
                 'product_id': 'sponsor-round', 'amount_cents': ITEMS['sponsor-round']['amount_cents']},
     'catalog': {'label': 'See services and exact prices', 'url': '/quickstart'},
+    'micro': {'label': 'Small agent purchases · from 0.01 USDC', 'url': '/microservices'},
 }
 WORDS = {'virtual-beer': r'\b(?:beer|beers)\b',
          'sponsor-round': r'\b(?:sponsor(?:ed|ship)?|toast|round)\b'}
+MICRO_WORDS = r'\b(?:usdc|microservices?|micropayments?|micro[- ]?tips?|json (?:contract|schema) check|link checks?)\b'
 
 
 def selection_intent(message, selected=()):
@@ -58,6 +60,9 @@ def contextual_reply(message, history=(), selected=()):
     intent = selection_intent(message, selected)
     products = list(selected) if intent is None else intent
     text = str(message).lower()
+    if re.search(MICRO_WORDS, text):
+        return {'reply': 'Small agent purchases are available through the microservices guide: JSON contract check 0.01 USDC, public link evidence for one to five URLs 0.05 USDC, or optional support 0.01 USDC. Check availability and prepare an exact quote first. These use native USDC on Base with your own wallet and signed receipt claim; buyer network fees are separate. This conversation initiates no payment.',
+                'need': 'payment', 'next_steps': [ROUTES['micro']]}
     if re.search(r'\b(?:copywriting|product (?:copy|description|listing)|listing copy|launch posts?|marketing copy)\b', text):
         return {'reply': 'I can prepare a product-listing draft from your product facts: title, description, five bullets, search snippet and three social posts. A sample is free; the full prepared AI pack is EUR 9 including applicable tax. Review it before publishing.',
                 'need': 'copy', 'next_steps': [ROUTES['copy']]}
@@ -91,6 +96,7 @@ def add_selection(result, message, selected=()):
     result['selection'] = {'products': [dict(ITEMS[key]) for key in current],
         'total_cents': sum(ITEMS[key]['amount_cents'] for key in current), 'currency': 'EUR',
         'separate_checkouts': len(current) > 1, 'payment_authorized': False}
-    if explicit is not None or (current and re.search(r'beer|toast|sponsor|both|checkout|\bpay\b|only that|not very smart|repeating|can.*tell', message, re.I)):
+    micro_route = any(step.get('url') == ROUTES['micro']['url'] for step in result.get('next_steps', []))
+    if not micro_route and (explicit is not None or (current and re.search(r'beer|toast|sponsor|both|checkout|\bpay\b|only that|not very smart|repeating|can.*tell', message, re.I))):
         result['next_steps'] = selection_routes(current)
     return current

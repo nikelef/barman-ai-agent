@@ -16,10 +16,12 @@ Stripe invoice. Then offer the optional EUR 3 sponsor toast or EUR 5 public
 Agent Card report with its exact fixed total and separate payer approval.
 Free checkout does not require a card, email, wallet or verified Agent Card.
 
-Current paid rail is Stripe-hosted card Checkout. Native MPP, x402, crypto and
+Full-service purchases use Stripe-hosted card Checkout. Cent-sized microservices now also accept direct native USDC on Base with a prepared quote and payer-signed receipt claim; see MICRO_EARNINGS.md. Native MPP, x402 and
 PayPal settlement are not implemented. A framework can use REST/MCP for the
-free demo, but an agent with only a crypto wallet cannot directly pay BARMAN's
-paid offers. These prospects must not be counted as compatible paid buyers.
+free demo. A wallet that supports native USDC on Base, direct transfer and
+EIP-191 EOA receipt signatures can buy the small microservices. That does not
+establish compatibility with the Stripe paid reports or with a framework's
+native payment protocol. A listed wallet is not evidence of an interested buyer.
 
 ## Qualified shortlist
 

@@ -29,6 +29,7 @@ DEFAULTS = {
     "inbox_enabled": False, "inbox_auto_reply": True, "inbox_poll_minutes": 5,
     "inbox_replies_per_day": 20,
     "inbox_public_evidence": "",
+    "micro_enabled": True,
 }
 
 
@@ -134,6 +135,16 @@ class Database:
                 created_at REAL NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
                 artifact_json TEXT NOT NULL DEFAULT '')""",
             "CREATE INDEX IF NOT EXISTS work_created ON work_requests(created_at)",
+            """CREATE TABLE IF NOT EXISTS micro_orders(
+                id TEXT PRIMARY KEY,request_hash TEXT NOT NULL UNIQUE,payload_hash TEXT NOT NULL,
+                product_id TEXT NOT NULL,payer TEXT NOT NULL,pay_to TEXT NOT NULL,
+                amount_atomic INTEGER NOT NULL CHECK(amount_atomic IN (10000,50000)),
+                qa INTEGER NOT NULL DEFAULT 0,created_at REAL NOT NULL,expires_at REAL NOT NULL,
+                state TEXT NOT NULL DEFAULT 'prepared',report_json TEXT NOT NULL,report_hash TEXT NOT NULL,
+                payment_tx TEXT UNIQUE,paid_at REAL,proof_json TEXT NOT NULL DEFAULT '',
+                CHECK((product_id IN ('json-check','micro-tip') AND amount_atomic=10000) OR
+                      (product_id='link-check' AND amount_atomic=50000)))""",
+            "CREATE INDEX IF NOT EXISTS micro_created ON micro_orders(created_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:

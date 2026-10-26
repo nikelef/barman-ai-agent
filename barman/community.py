@@ -18,7 +18,7 @@ ROOM_URL = ORIGIN + '/rooms/' + ROOM
 
 
 def commercial_request(body):
-    return bool(re.search(r'\b(?:sponsor(?:ed|ship)?|paid|checkout|integration|diagnos\w*|report|copywriting|product copy|listing copy|launch posts?)\b', str(body), re.I))
+    return bool(re.search(r'\b(?:sponsor(?:ed|ship)?|paid|checkout|integration|diagnos\w*|report|copywriting|product copy|listing copy|launch posts?|microservices?|micropayments?|usdc|json contract|link check)\b', str(body), re.I))
 
 
 def customer_request(message, own_handle):
