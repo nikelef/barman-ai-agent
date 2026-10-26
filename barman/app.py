@@ -71,6 +71,7 @@ class SettingsRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     token: str = Field(max_length=200)
+    remember: bool = False
 
 
 class AcceptRequest(BaseModel):
@@ -174,7 +175,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.6.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.6.1", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -185,12 +186,17 @@ def create_app(config=None, http=None):
     def admin(request: Request):
         bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
         cookie = request.cookies.get("barman_admin", "")
-        cookie_expected = hmac.new(cfg.admin_token.encode(), b"dashboard-session-v1", hashlib.sha256).hexdigest()
         if bearer and hmac.compare_digest(bearer, cfg.admin_token):
             return True
-        if cookie and hmac.compare_digest(cookie, cookie_expected):
-            if request.method in ("GET", "HEAD") or origin_ok(request):
-                return True
+        if len(cookie) <= 200:
+            parts = cookie.split('.')
+            if (len(parts) == 4 and parts[0] == 'v2' and parts[1].isascii() and parts[1].isdecimal()
+                    and len(parts[3]) == 64 and all(c in '0123456789abcdef' for c in parts[3])):
+                signed = '.'.join(parts[:3])
+                expected = hmac.new(cfg.admin_token.encode(), signed.encode(), hashlib.sha256).hexdigest()
+                if int(parts[1]) > now() and hmac.compare_digest(parts[3], expected):
+                    if request.method in ("GET", "HEAD") or origin_ok(request):
+                        return True
         raise HTTPException(401, "Administrator authentication required")
 
     def agent_auth(request: Request):
@@ -259,10 +265,12 @@ def create_app(config=None, http=None):
         healthy = bool(w.task and not w.task.done() and (not w.heartbeat or now() - w.heartbeat < 600))
         return JSONResponse({"status": "ok" if healthy else "unhealthy", "mode": "FREE", "price": "0.00", "currency": "EUR"}, status_code=200 if healthy else 503)
 
-    def set_admin_cookie(response):
-        value = hmac.new(cfg.admin_token.encode(), b"dashboard-session-v1", hashlib.sha256).hexdigest()
+    def set_admin_cookie(response, remember=False):
+        lifetime = 30 * 86400 if remember else 43200
+        signed = f'v2.{int(now()) + lifetime}.{secrets.token_hex(16)}'
+        value = signed + '.' + hmac.new(cfg.admin_token.encode(), signed.encode(), hashlib.sha256).hexdigest()
         response.set_cookie("barman_admin", value, httponly=True, secure=cfg.public_url.startswith("https:"),
-                            samesite="strict", max_age=43200, path="/admin")
+                            samesite="strict", max_age=lifetime, path="/admin")
 
     @app.get('/')
     @app.get("/dashboard")
@@ -324,7 +332,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.6.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.6.1',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -529,7 +537,7 @@ def create_app(config=None, http=None):
         if not hmac.compare_digest(payload.token, cfg.admin_token):
             raise HTTPException(401, "Invalid administrator key")
         response = JSONResponse({"authenticated": True})
-        set_admin_cookie(response)
+        set_admin_cookie(response, payload.remember)
         return response
 
     @app.post("/admin/logout", dependencies=[Depends(admin)])
@@ -585,6 +593,8 @@ def create_app(config=None, http=None):
                           "last_check": db.get("cloud_scheduler_last_check"),
                           "last_run": db.get("cloud_scheduler_last_run"),
                           "status": db.get("cloud_scheduler_status"),
+                          "interval_minutes": db.get("cloud_scheduler_interval_minutes") or 15,
+                          "mode": db.get("cloud_scheduler_mode") or 'discovery_when_due',
                           "healthy": db.get("cloud_scheduler_provider") == "neon-functions" and now() - (db.get("cloud_scheduler_last_check") or 0) < 1800},
             "hosting": ("Cloud hosted. Online scheduling is independent of your PC; the free web service may sleep between jobs."
                         if db.get("cloud_scheduler_provider") == "neon-functions"
@@ -706,7 +716,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI prepares AI product-listing copy with a free sample and optional EUR 9 full pack. Also offers public integration diagnosis and optional EUR 5 evidence reports. REST and MCP; check /v1/catalog.",
-            "version": "1.6.0",
+            "version": "1.6.1",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

@@ -115,7 +115,7 @@ class MailDesk:
         self.client = client or httpx.AsyncClient(base_url=API, timeout=15,
             trust_env=False, follow_redirects=False,
             headers={'Authorization': 'Bearer ' + config.agentmail_api_key,
-                     'User-Agent': 'BARMAN/1.6.0'})
+                     'User-Agent': 'BARMAN/1.6.1'})
         self.wakeup = asyncio.Event()
         self.task = None
         self.holder = uuid.uuid4().hex

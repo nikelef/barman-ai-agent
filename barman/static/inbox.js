@@ -18,7 +18,7 @@ window.refreshBarmanInbox = async function () {
   }
   const toggle = $('inbox-toggle'); toggle.textContent = s.auto_reply ? 'Pause automatic replies' : 'Resume automatic replies';
   toggle.onclick = async () => {
-    await api('/admin/settings', {method: 'PATCH', body: JSON.stringify({inbox_auto_reply: !s.auto_reply})});
+    await api('/admin/settings', 'PATCH', {inbox_auto_reply: !s.auto_reply});
     await window.refreshBarmanInbox();
   };
 };

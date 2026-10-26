@@ -1,16 +1,21 @@
 export async function runScheduledDiscovery(pool, config, invoke = fetch, clock = () => Date.now()/1000) {
   const timestamp = clock();
   const set = (key, value) => pool.query("INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify(value)]);
-  const rows = await pool.query("SELECT key,value FROM settings WHERE key IN ('state','last_discovery','discovery_interval_minutes')");
+  const rows = await pool.query("SELECT key,value FROM settings WHERE key IN ('state','last_discovery','discovery_interval_minutes','inbox_enabled','jobs_enabled')");
   const settings = Object.fromEntries(rows.rows.map(row => [row.key, JSON.parse(row.value)]));
   await set("cloud_scheduler_provider", "neon-functions");
   await set("cloud_scheduler_last_check", timestamp);
+  await set("cloud_scheduler_interval_minutes", 5);
   if (config.dryRun) return {status: "validation_only", pc_required: false};
   if (settings.state !== "running") {
     await set("cloud_scheduler_status", "paused");
     return {status: "paused", pc_required: false};
   }
-  if (timestamp - Number(settings.last_discovery || 0) < Number(settings.discovery_interval_minutes || 360) * 60) {
+  // Enabled mail/job workers need a process between discovery runs. The cloud
+  // trigger contacts Render every five minutes, independently of any browser.
+  const keepAwake = settings.inbox_enabled === true || settings.jobs_enabled === true;
+  await set("cloud_scheduler_mode", keepAwake ? "active_workers" : "discovery_when_due");
+  if (!keepAwake && timestamp - Number(settings.last_discovery || 0) < Number(settings.discovery_interval_minutes || 360) * 60) {
     await set("cloud_scheduler_status", "waiting_until_due");
     return {status: "not_due", pc_required: false};
   }
