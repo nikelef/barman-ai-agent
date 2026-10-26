@@ -167,7 +167,7 @@ class MailDesk:
 
     def facts(self):
         base = self.config.public_url
-        links = [base + '/v1/catalog', base + '/work', base + '/quickstart']
+        links = [base + '/v1/catalog', base + '/#work', base + '/quickstart']
         evidence = self.db.get('inbox_public_evidence') or ''
         for url in re.findall(r'https://[^\s<>]+', evidence):
             p = urlsplit(url)

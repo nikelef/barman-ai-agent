@@ -192,3 +192,12 @@ def test_signed_webhook_rejects_tampering_replay_and_other_inboxes(config):
         status = client.get('/admin/inbox', headers=auth).json()
         assert status['proton_connected'] is False and status['configured'] is False
         assert secret not in json.dumps(status)
+
+
+def test_email_product_links_resolve_to_real_public_routes(config):
+    from urllib.parse import urlsplit
+    config.agentmail_api_key = ''
+    with TestClient(create_app(config)) as client:
+        facts, _ = client.app.state.inbox.facts()
+        for url in facts['links']:
+            assert client.get(urlsplit(url).path or '/').status_code == 200
