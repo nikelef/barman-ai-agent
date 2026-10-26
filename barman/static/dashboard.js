@@ -44,7 +44,7 @@ async function refresh(loadSettings = false) {
     $("worker-status").textContent = m.worker.alive ? m.state.charAt(0).toUpperCase() + m.state.slice(1) : "Offline";
     $("status-dot").className = m.state === "running" && m.worker.alive ? "running" : "";
     $("worker-error").textContent = m.worker.last_error ? `Worker recovery status: ${m.worker.last_error}` : `Last heartbeat: ${date(m.worker.heartbeat)} · Data storage: ${bytes(m.storage.data_bytes)} / ${bytes(m.storage.cap_bytes)} · Contact budget: ${m.customer_contact_seconds || 10}s`;
-    if (m.scheduler?.provider === "neon-functions") $("hosting").textContent = `${m.hosting} Cloud scheduler: ${m.scheduler.status}; last check ${date(m.scheduler.last_check)}.`;
+    if (m.scheduler?.provider === "neon-functions") $("hosting").textContent = `${m.hosting} Cloud wake check every ${m.scheduler.interval_minutes || 15} minutes: ${m.scheduler.status}; last check ${date(m.scheduler.last_check)}.`;
     $("accepted").textContent = m.offers_accepted || 0;
     const checkout = m.checkout || {};
     $("checkout-live").textContent = checkout.live_zero_checkouts || 0;
