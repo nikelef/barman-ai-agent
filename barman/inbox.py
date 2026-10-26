@@ -276,7 +276,7 @@ class MailDesk:
             inbox = quote(self.config.agentmail_inbox, safe='')
             if not state.get('page_token'):
                 state['batch_started_at'] = now()
-                state['poll_after'] = datetime.fromtimestamp(max(state.get('last_poll', 0) - 600, now() - 86400), timezone.utc).isoformat()
+                state['poll_after'] = datetime.fromtimestamp(max(state.get('last_poll', 0) - 600, now() - 86400), timezone.utc).isoformat().replace('+00:00', 'Z')
             params = {'limit': 100, 'after': state['poll_after'], 'include_spam': 'false',
                       'include_blocked': 'false', 'include_unauthenticated': 'false'}
             if state.get('page_token'):

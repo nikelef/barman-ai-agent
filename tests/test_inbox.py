@@ -50,6 +50,7 @@ class Provider:
                 raise httpx.ReadTimeout('private provider detail', request=request)
             return httpx.Response(200, json={'message_id': 'reply-one', 'thread_id': 'thread-incoming-one'})
         if request.url.path.endswith('/messages'):
+            assert request.url.params['after'].endswith('Z'), 'The live provider rejects numeric UTC offsets'
             if self.list_fail:
                 return httpx.Response(503, text='secret provider failure')
             if self.second_page and not request.url.params.get('page_token'):
