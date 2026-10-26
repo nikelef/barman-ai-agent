@@ -96,6 +96,7 @@ async function refresh(loadSettings = false) {
       $('paid-orders-table').append(row);
     }
     if (window.refreshBarmanJobs) await window.refreshBarmanJobs();
+    if (window.refreshBarmanInbox) await window.refreshBarmanInbox();
     if (loadSettings) { const s = await api("/admin/settings"); for (const f of fields) $(f).value = s[f]; $("sources").value = s.sources.join("\n"); $("seed_cards").value = s.seed_cards.join("\n"); }
   } catch (e) { if (authenticated) toast(e.message); else $("worker-status").textContent = "Administrator login required"; }
 }

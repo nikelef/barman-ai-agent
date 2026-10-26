@@ -26,6 +26,9 @@ DEFAULTS = {
     "community_enabled": True, "community_cursor": "", "community_announcement": "",
     "community_room_ready": False, "community_last_poll": 0, "community_status": "not_configured",
     "jobs_enabled": False, "jobs_interval_minutes": 60, "jobs_agent_kid": "",
+    "inbox_enabled": False, "inbox_auto_reply": True, "inbox_poll_minutes": 5,
+    "inbox_replies_per_day": 20,
+    "inbox_public_evidence": "",
 }
 
 

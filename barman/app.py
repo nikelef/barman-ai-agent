@@ -33,6 +33,7 @@ from .mcp_server import build_mcp
 from .intelligence import Intelligence, ChatRequest
 from .work import WorkDesk, WorkRequest
 from .jobs import JobScout
+from .inbox import MailDesk, verify_webhook
 
 
 class VerifyRequest(BaseModel):
@@ -61,6 +62,11 @@ class SettingsRequest(BaseModel):
     jobs_enabled: bool | None = None
     jobs_interval_minutes: int | None = Field(None, ge=60, le=1440)
     jobs_agent_kid: str | None = Field(None, pattern=r'^(?:agent-[a-f0-9]{6,40})?$')
+    inbox_enabled: bool | None = None
+    inbox_auto_reply: bool | None = None
+    inbox_poll_minutes: int | None = Field(None, ge=1, le=60)
+    inbox_replies_per_day: int | None = Field(None, ge=0, le=50)
+    inbox_public_evidence: str | None = Field(None, max_length=2500)
 
 
 class LoginRequest(BaseModel):
@@ -133,6 +139,8 @@ def create_app(config=None, http=None):
         discovery = Discovery(db, net, cfg)
         delivery = Delivery(db)
         intelligence = Intelligence(db, cfg)
+        inbox = MailDesk(db, cfg, intelligence)
+        app.state.inbox = inbox
         community = Community(db, net, cfg, delivery, intelligence)
         jobs = JobScout(db, net, intelligence)
         worker = Worker(db, net, discovery, delivery, community, intelligence, jobs)
@@ -151,10 +159,12 @@ def create_app(config=None, http=None):
             except CheckoutError as exc:
                 app.state.checkout.last_error = exc.code
         worker.start()
+        inbox.start()
         try:
             async with mcp.session_manager.run():
                 yield
         finally:
+            await inbox.close()
             await worker.close()
             await intelligence.close()
             await app.state.checkout.close()
@@ -164,7 +174,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.5.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.6.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -314,7 +324,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.5.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.6.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -557,6 +567,7 @@ def create_app(config=None, http=None):
             'diagnostics': app.state.diagnostics.metrics(),
             'work': app.state.work.metrics(),
             'jobs': app.state.jobs.status(),
+            'inbox': app.state.inbox.status(),
             'intelligence': app.state.intelligence.status(private=True),
             "sources": db.rows("SELECT * FROM sources"),
             "customer_contact_seconds": cfg.contact_budget_seconds,
@@ -589,6 +600,35 @@ def create_app(config=None, http=None):
     def jobs_status():
         return app.state.jobs.status(private=True)
 
+    @app.get('/admin/inbox', dependencies=[Depends(admin)])
+    def inbox_status():
+        return app.state.inbox.status(private=True)
+
+    @app.post('/webhooks/agentmail')
+    async def inbox_event(request: Request):
+        if not cfg.agentmail_webhook_secret:
+            raise HTTPException(503, 'Inbox webhook is not configured')
+        chunks, length = [], 0
+        async for chunk in request.stream():
+            length += len(chunk)
+            if length > 262144:
+                raise HTTPException(413, 'Event too large')
+            chunks.append(chunk)
+        body = b''.join(chunks)
+        if not verify_webhook(body, request.headers, cfg.agentmail_webhook_secret):
+            raise HTTPException(400, 'Invalid event signature')
+        try:
+            event = json.loads(body)
+        except ValueError:
+            raise HTTPException(400, 'Invalid event') from None
+        if (not isinstance(event, dict) or event.get('event_type') != 'message.received'
+                or not isinstance(event.get('message'), dict)
+                or event['message'].get('inbox_id') != cfg.agentmail_inbox):
+            return {'ok': True, 'ignored': True}
+        app.state.db.set('inbox_last_event', now())
+        app.state.inbox.wakeup.set()
+        return {'ok': True}
+
     @app.get("/admin/settings", dependencies=[Depends(admin)])
     def settings():
         return {k: app.state.db.get(k) for k in SettingsRequest.model_fields}
@@ -609,6 +649,7 @@ def create_app(config=None, http=None):
             else:
                 app.state.db.set(key, value)
         app.state.worker.wakeup.set()
+        app.state.inbox.wakeup.set()
         return settings()
 
     @app.post("/admin/control", dependencies=[Depends(admin)])
@@ -665,7 +706,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI prepares AI product-listing copy with a free sample and optional EUR 9 full pack. Also offers public integration diagnosis and optional EUR 5 evidence reports. REST and MCP; check /v1/catalog.",
-            "version": "1.5.0",
+            "version": "1.6.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

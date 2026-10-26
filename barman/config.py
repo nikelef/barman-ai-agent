@@ -29,6 +29,9 @@ class Config:
     stripe_paid_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_PAID_OFFERS_ENABLED', 'false').lower() == 'true')
     openrouter_api_key: str = field(default_factory=lambda: os.getenv('OPENROUTER_API_KEY', ''), repr=False)
     intelligence_enabled: bool = field(default_factory=lambda: os.getenv('BARMAN_INTELLIGENCE_ENABLED', 'true').lower() == 'true')
+    agentmail_api_key: str = field(default_factory=lambda: os.getenv('AGENTMAIL_API_KEY', ''), repr=False)
+    agentmail_inbox: str = field(default_factory=lambda: os.getenv('BARMAN_AGENTMAIL_INBOX', ''))
+    agentmail_webhook_secret: str = field(default_factory=lambda: os.getenv('AGENTMAIL_WEBHOOK_SECRET', ''), repr=False)
 
     def prepare(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
