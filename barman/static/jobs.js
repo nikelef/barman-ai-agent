@@ -36,4 +36,5 @@ window.refreshBarmanJobs = async function () {
     row.append(status); table.append(row);
   }
   if (!s.listings.length) { const row = document.createElement('tr'); const c = document.createElement('td'); c.colSpan = 4; c.textContent = 'No current listings. The next scheduled scan runs automatically.'; row.append(c); table.append(row); }
+  if (window.refreshBarmanProspects && s.prospecting) window.refreshBarmanProspects(s.prospecting);
 };

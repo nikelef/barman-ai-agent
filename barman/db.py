@@ -30,6 +30,15 @@ DEFAULTS = {
     "inbox_replies_per_day": 20,
     "inbox_public_evidence": "",
     "micro_enabled": True,
+    "prospecting_enabled": False, "prospecting_send_enabled": False,
+    "prospecting_interval_minutes": 360, "prospecting_daily_limit": 5,
+    "prospecting_next_send_after": 0,
+    "prospecting_seed_urls": ["https://araneux.com/work-with-us", "https://teamit.fi/partners/",
+        "https://www.openchatstudio.com/open-opportunities/", "https://nextenvision.com/become-a-delivery-partner/",
+        "https://www.packyapi.com/partners", "https://qatechxperts.com/partner/",
+        "https://www.quality-aboveall.com/partners", "https://www.stacksync.com/developer-catalyst-program",
+        "https://www.crowdcollective.com/subcontractors", "https://softwareforgood.com/work-with-software-for-good/",
+        "https://www.qeek.ai/collaborate", "https://oxy.so/partners/"],
 }
 
 
@@ -145,6 +154,18 @@ class Database:
                 CHECK((product_id IN ('json-check','micro-tip') AND amount_atomic=10000) OR
                       (product_id='link-check' AND amount_atomic=50000)))""",
             "CREATE INDEX IF NOT EXISTS micro_created ON micro_orders(created_at)",
+            """CREATE TABLE IF NOT EXISTS client_prospects(
+                domain TEXT PRIMARY KEY,email TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,
+                source_url TEXT NOT NULL,source_kind TEXT NOT NULL,
+                state TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',
+                first_seen REAL NOT NULL,checked_at REAL NOT NULL,
+                source_excerpt TEXT NOT NULL DEFAULT '',invite_quote TEXT NOT NULL DEFAULT '',
+                offer_id TEXT NOT NULL DEFAULT '',proposal_model TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',body_hash TEXT NOT NULL DEFAULT '',
+                attempted_at REAL NOT NULL DEFAULT 0,next_attempt_at REAL NOT NULL DEFAULT 0,
+                message_id TEXT NOT NULL DEFAULT '',draft_id TEXT NOT NULL DEFAULT '',
+                reply_id TEXT NOT NULL DEFAULT '')""",
+            "CREATE INDEX IF NOT EXISTS client_prospects_due ON client_prospects(state,next_attempt_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_beer ON deliveries(agent_id) WHERE state='pending'",
         ]
         with self.engine.begin() as c:

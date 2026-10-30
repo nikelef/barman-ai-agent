@@ -6,6 +6,8 @@ The existing Neon Function Trigger invokes `barmanscheduler` at `/tick` every fi
 
 AgentMail also sends signed arrival notifications directly to Render. The mail worker checks the dedicated inbox every five minutes while awake and processes eligible arrivals; the global pause/stop control still applies. It does not read Proton. Work email address: `ceoagentai-barman@agentmail.to`.
 
+The [client prospecting/application campaign](AUTOMATED_CLIENTS.md) also runs on Render with its own asynchronous loop and durable company ledger. When enabled alongside job search, it searches wider public sources every six hours and sends a bounded number of eligible first-contact proposals through the existing work inbox. No local script or open chat is required. Previously scheduled AgentMail messages execute at the mail provider.
+
 Free hosting remains best-effort: requests, restarts, outages, exhausted instance hours, database limits and model/email quotas can delay work. Periodic requests do not remove platform limits or provide an uptime guarantee. The instance remains on the existing Free compute plan. A paid compute plan is the supported way to remove idle spin-down; it has not been selected or purchased.
 
 ## Dashboard login

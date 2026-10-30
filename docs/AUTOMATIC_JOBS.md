@@ -13,6 +13,8 @@ The hosted BARMAN worker performs recurring job discovery after the operator ena
 
 This release automates finding and screening work and tracking existing claims. It does not autonomously accept arbitrary third-party contracts, perform unsupported tasks, publish unreviewed applications, access the operator's private inbox, or invent vendor receipts. Buyer acceptance, required native client connections and receiving-wallet onboarding remain real requirements.
 
+The separately enabled [cloud client campaign](AUTOMATED_CLIENTS.md) adds broader source discovery, conservative qualification, free-model tailoring and user-authorized first-contact email proposals. Its company ledger, source rechecks and sending limits are separate from these legacy marketplace drafts. It does not accept contracts or spend money.
+
 ## Configuration
 
 Use the existing authenticated `PATCH /admin/settings` with:

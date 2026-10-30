@@ -110,8 +110,9 @@ def gate(message, inbox):
 
 
 class MailDesk:
-    def __init__(self, db, config, intelligence, client=None):
+    def __init__(self, db, config, intelligence, client=None, campaign=None):
         self.db, self.config, self.intelligence = db, config, intelligence
+        self.campaign = campaign
         self.client = client or httpx.AsyncClient(base_url=API, timeout=15,
             trust_env=False, follow_redirects=False,
             headers={'Authorization': 'Bearer ' + config.agentmail_api_key,
@@ -193,6 +194,8 @@ class MailDesk:
         message = await self.api('GET', f'inboxes/{inbox}/messages/{quote(identifier, safe="")}')
         if message.get('inbox_id') != self.config.agentmail_inbox or message.get('message_id') != identifier:
             raise ValueError('mail_identity_mismatch')
+        if self.campaign:
+            self.campaign.observe_mail(message)
         action, reason = gate(message, self.config.agentmail_inbox)
         item.update(state='ignored' if action == 'ignore' else 'attention', reason=reason, at=now())
         if action != 'consider':

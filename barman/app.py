@@ -35,6 +35,7 @@ from .work import WorkDesk, WorkRequest
 from .jobs import JobScout
 from .inbox import MailDesk, verify_webhook
 from .micro import MicroDesk, MicroRequest, MicroPayment
+from .prospecting import ClientCampaign, ImportContacts
 
 
 class VerifyRequest(BaseModel):
@@ -69,6 +70,12 @@ class SettingsRequest(BaseModel):
     inbox_replies_per_day: int | None = Field(None, ge=0, le=50)
     inbox_public_evidence: str | None = Field(None, max_length=2500)
     micro_enabled: bool | None = None
+    prospecting_enabled: bool | None = None
+    prospecting_send_enabled: bool | None = None
+    prospecting_interval_minutes: int | None = Field(None, ge=180, le=10080)
+    prospecting_daily_limit: int | None = Field(None, ge=0, le=20)
+    prospecting_next_send_after: float | None = Field(None, ge=0)
+    prospecting_seed_urls: list[str] | None = Field(None, max_length=30)
 
 
 class LoginRequest(BaseModel):
@@ -142,7 +149,9 @@ def create_app(config=None, http=None):
         discovery = Discovery(db, net, cfg)
         delivery = Delivery(db)
         intelligence = Intelligence(db, cfg)
-        inbox = MailDesk(db, cfg, intelligence)
+        campaign = ClientCampaign(db, cfg, net, intelligence)
+        app.state.campaign = campaign
+        inbox = MailDesk(db, cfg, intelligence, campaign=campaign)
         app.state.inbox = inbox
         community = Community(db, net, cfg, delivery, intelligence)
         jobs = JobScout(db, net, intelligence)
@@ -164,10 +173,12 @@ def create_app(config=None, http=None):
                 app.state.checkout.last_error = exc.code
         worker.start()
         inbox.start()
+        campaign.start()
         try:
             async with mcp.session_manager.run():
                 yield
         finally:
+            await campaign.close()
             await inbox.close()
             await worker.close()
             await intelligence.close()
@@ -179,7 +190,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.7.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.8.0", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -346,7 +357,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.7.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.8.0',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -651,7 +662,29 @@ def create_app(config=None, http=None):
 
     @app.get('/admin/jobs', dependencies=[Depends(admin)])
     def jobs_status():
-        return app.state.jobs.status(private=True)
+        return {**app.state.jobs.status(private=True), 'prospecting': app.state.campaign.status(private=True)}
+
+    @app.get('/admin/prospecting', dependencies=[Depends(admin)])
+    def prospecting_status():
+        return app.state.campaign.status(private=True)
+
+    @app.post('/admin/prospecting/import', dependencies=[Depends(admin)])
+    def import_prospecting(payload: ImportContacts):
+        try:
+            app.state.campaign.import_contacts(payload.contacts)
+        except (ValueError, NetworkError):
+            raise HTTPException(422, 'Invalid historical contact') from None
+        return app.state.campaign.status(private=True)
+
+    @app.post('/admin/prospecting/scan', dependencies=[Depends(admin)])
+    def scan_prospecting():
+        if not app.state.campaign.enabled:
+            raise HTTPException(409, 'Enable prospecting and job search while the service is running')
+        state = app.state.campaign.snapshot()
+        state['last_scan'] = 0
+        app.state.db.set('client_campaign_v1', state)
+        app.state.campaign.wakeup.set()
+        return {'queued': True, 'pc_required': False}
 
     @app.get('/admin/inbox', dependencies=[Depends(admin)])
     def inbox_status():
@@ -693,7 +726,7 @@ def create_app(config=None, http=None):
             snapshot = app.state.jobs.snapshot()
             snapshot.update(last_scan=0, claim_check_at=0)
             app.state.db.set('jobs_snapshot_v1', snapshot)
-        for field in ("sources", "seed_cards"):
+        for field in ("sources", "seed_cards", "prospecting_seed_urls"):
             if field in values:
                 values[field] = list(dict.fromkeys(canonical_url(u) for u in values[field]))
         for key, value in values.items():
@@ -703,6 +736,7 @@ def create_app(config=None, http=None):
                 app.state.db.set(key, value)
         app.state.worker.wakeup.set()
         app.state.inbox.wakeup.set()
+        app.state.campaign.wakeup.set()
         return settings()
 
     @app.post("/admin/control", dependencies=[Depends(admin)])
@@ -715,6 +749,7 @@ def create_app(config=None, http=None):
             app.state.worker.sessions.clear()
             challenges.clear()
         app.state.worker.wakeup.set()
+        app.state.campaign.wakeup.set()
         return {"state": states[payload.action]}
 
     @app.post("/admin/discover", dependencies=[Depends(admin)])
@@ -759,7 +794,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI offers agent microservices from 0.01 USDC on Base: JSON contract checks, public link evidence and optional support. Also AI product copy and integration diagnosis via Stripe. REST and MCP; check /v1/catalog.",
-            "version": "1.7.0",
+            "version": "1.8.0",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

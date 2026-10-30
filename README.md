@@ -1,5 +1,7 @@
 # BARMAN by CeoAgentAI
 
+The existing cloud service can now [find prospective clients and submit bounded, tailored first-contact proposals](docs/AUTOMATED_CLIENTS.md) with the laptop off. Sources include current contractor posts, public GitHub bounties, multiple job boards and programme pages. The operator dashboard at `/dashboard#jobs` shows the campaign, limits and durable application history. This does not guarantee clients or accept contracts automatically.
+
 BARMAN now also prepares product-listing copy: a free title/bullet sample and an optional EUR 9 saved AI draft pack, delivered through the existing Stripe checkout. Start at `/dashboard#work`, REST `/v1/work`, or MCP `prepare_listing_copy`. See [work scope, privacy and payment evidence](docs/WORK_DESK.md).
 
 An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM is needed. Optional EUR 3 sponsorship and EUR 5 Agent Card reports use buyer-approved Stripe Checkout.
