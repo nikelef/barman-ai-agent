@@ -69,6 +69,8 @@ class PublicSources:
             return {'items': []}
         if 'jobbi.org' in url:
             return {'items': []}
+        if 'community.n8n.io/c/jobs/' in url:
+            return {'topic_list': {'topics': []}}
         if '/api/v1/items/' in url:
             return {'text': self.page}
         raise AssertionError('Unexpected source ' + url)
@@ -135,6 +137,67 @@ def test_free_seller_post_and_missing_contact_are_not_work_invites():
     assert qualify(candidate(text='I am available for hire for Python API work.'))
     assert qualify(candidate(text='I am available for hire for paid Python API contracts. Email jobs@buyer.example.')) == 'seller_advertisement'
     assert qualify(candidate(text='We hire Python API contractors for paid projects. Apply online.')) == 'no_public_application_email'
+
+
+@pytest.mark.parametrize('program', ['program', 'programme'])
+def test_plural_skills_and_both_partner_program_spellings_are_recognized(program):
+    text = f'Our partner {program} welcomes proposals for APIs and integrations. Apply by email to jobs@buyer.example.'
+    assert qualify(candidate(text=text)) == ''
+
+
+def test_closed_discourse_replies_do_not_withdraw_a_published_email_invitation(db, config, monkeypatch):
+    class Forum(PublicSources):
+        async def json(self, url):
+            assert url == 'https://community.n8n.io/t/23456.json'
+            return {'closed': True, 'post_stream': {'posts': [{'post_number': 1,
+                'created_at': '2033-05-17T00:00:00Z', 'cooked': '<p>' + TEXT + '</p>'}]}}
+    campaign, _ = ready(db, config, monkeypatch, sources=Forum())
+    fresh = run(campaign.refresh_candidate({'source_kind': 'discourse',
+        'source_url': 'https://community.n8n.io/t/23456', 'title': 'Paid API QA trial'}))
+    assert fresh['closed'] is False and qualify(fresh) == ''
+    assert valid_assessment(fresh, output())
+
+
+def test_scan_limits_real_model_calls_even_when_every_assessment_declines(db, config, monkeypatch):
+    ai = AI({'eligible': False})
+    campaign, _ = ready(db, config, monkeypatch, ai=ai)
+    async def collected(state):
+        return [candidate(text=TEXT.replace('buyer.example', f'buyer{i}.example')) for i in range(10)], {'fixture': {'status': 'checked'}}
+    campaign.collect = collected
+    db.set('prospecting_assessments_per_scan', 4)
+    run(campaign.cycle())
+    assert ai.calls == campaign.assessments_today() == 4
+    assert campaign.snapshot()['preparation_outcomes'] == {'model_declined': 4}
+    assert campaign.snapshot()['sources']['fixture']['status'] == 'checked'
+
+
+def test_configured_daily_assessment_limit_is_durable(db, config, monkeypatch):
+    ai = AI({'eligible': False}); campaign, _ = ready(db, config, monkeypatch, ai=ai)
+    db.set('prospecting_assessments_per_day', 1)
+    run(campaign.prepare(candidate()))
+    run(campaign.prepare(candidate(text=TEXT.replace('buyer.example', 'second.example'))))
+    assert ai.calls == 1 and campaign.preparation_outcome == 'assessment_daily_limit'
+
+
+def test_non_email_application_routes_are_retained_without_sending(db, config, monkeypatch):
+    campaign, _ = ready(db, config, monkeypatch)
+    async def collected(state):
+        return [candidate(source_kind='github', source_url='https://github.com/vendor/tool/issues/42',
+            text='Paid Python API bounty: apply with a proposal and submit a pull request. Reward $40.')], {}
+    campaign.collect = collected
+    run(campaign.cycle())
+    item = campaign.status()['direct_opportunities'][0]
+    assert item['state'] == 'submission_route_needs_review'
+    assert item['source_url'] == 'https://github.com/vendor/tool/issues/42'
+    assert not db.rows('SELECT * FROM client_prospects') and campaign.intelligence.calls == 0
+
+
+def test_model_cannot_select_an_already_contacted_company_from_a_mixed_contact_page(db, config, monkeypatch):
+    campaign, _ = ready(db, config, monkeypatch)
+    campaign.import_contacts([ImportedContact(domain='buyer.example', email='jobs@buyer.example', title='Earlier',
+        source_url='https://buyer.example/', state='sent', external_ref='earlier-id', attempted_at=0)])
+    assert run(campaign.prepare(candidate(text=TEXT + ' Contact another@fresh.example too.'))) is False
+    assert campaign.intelligence.calls == 1 and campaign.preparation_outcome == 'company_already_contacted'
 
 
 def test_open_page_cannot_override_an_expired_written_deadline(monkeypatch):
@@ -301,6 +364,8 @@ def test_routes_require_admin_and_reject_unsafe_settings(config):
         assert status['pc_required'] is False and not status['running']
         assert config.admin_token not in json.dumps(status)
         assert client.patch('/admin/settings', headers=auth, json={'prospecting_daily_limit': 200}).status_code == 422
+        assert client.patch('/admin/settings', headers=auth, json={'prospecting_assessments_per_day': 41}).status_code == 422
+        assert client.patch('/admin/settings', headers=auth, json={'prospecting_assessments_per_scan': 5}).status_code == 422
         assert client.patch('/admin/settings', headers=auth, json={'prospecting_interval_minutes': 1}).status_code == 422
         assert client.post('/admin/prospecting/scan', headers=auth).status_code == 409
         assert client.patch('/admin/settings', headers=auth, json={'prospecting_seed_urls': ['http://localhost/']}).status_code == 422

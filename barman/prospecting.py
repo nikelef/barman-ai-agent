@@ -26,15 +26,16 @@ SNAPSHOT = 'client_campaign_v1'
 PORTFOLIO = 'https://gist.github.com/nikelef/ec5ee0ad58df41e4e9b1c8aec6b5ebd7'
 REPOSITORY = 'https://github.com/nikelef/barman-ai-agent'
 EMAIL = re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')
-SKILLS = re.compile(r'\b(?:python|fastapi|javascript|typescript|api|mcp|csv|json|webhook|technical documentation|data clean\w*|automation|integration)\b', re.I)
-INVITATION = re.compile(r'\b(?:apply|applications?|proposals?|hiring|seeking|contractors?|freelancers?|contributors?|bount(?:y|ies)|partner(?:ship)? programme?|partner network|bench)\b', re.I)
+SKILLS = re.compile(r'\b(?:python|fastapi|javascript|typescript|apis?|mcp|csv|json|webhooks?|technical documentation|data clean\w*|automation|integrations?)\b', re.I)
+INVITATION = re.compile(r'\b(?:apply|applications?|proposals?|hiring|seeking|contractors?|freelancers?|contributors?|bount(?:y|ies)|partner(?:ship)? program(?:me)?|partner network|bench)\b', re.I)
 CONTACT = re.compile(r'\b(?:apply|email|e-mail|send|contact|reach out|submit|hello|enquir\w*|inquir\w*)\b', re.I)
-WORK = re.compile(r'\b(?:paid|cash|usdc|reward|bount(?:y|ies)|contract(?:or)?s?|freelance|part.time|invoices|partner network|partner programme?|subcontract\w*)\b|[$€]\s*\d', re.I)
+WORK = re.compile(r'\b(?:paid|cash|usdc|reward|bount(?:y|ies)|contract(?:or)?s?|freelance|part.time|invoices|partner network|partner program(?:me)?|subcontract\w*)\b|[$€]\s*\d', re.I)
 CLOSED = re.compile(r'(?:applications?|bount(?:y|ies)|submissions?|paid work|programme?|program) (?:is |are |currently )*(?:closed|paused|suspended)|all (?:four |\d+ )?slots (?:are |have been )?(?:awarded|filled)|no longer (?:accepting|taking)', re.I)
 INELIGIBLE = re.compile(r'no (?:agencies|ai.generated|ai.written|ai.assisted)|human.only|must (?:be|have) (?:a )?human|human author|native speakers? only|(?:u\.?s\.?|united states|germany) (?:residents? )?only|(?:onsite|on.site|hybrid) (?:only|required)|(?:deposit|entry fee|claim bond|staking) (?:required|first)|fund (?:your|a|it)|(?:full|complete|raw) (?:system prompt|startup configuration|instructions)|seed phrase|private key', re.I)
 BAD_PROPOSAL = re.compile(r'https?://|www\.|@|[$€]|\b(?:EUR|USD|USDC)\b|\b(?:guarantee|certified|I accept|we accept|we agree|we commit|I have (?:completed|verified|tested|delivered)|we have (?:completed|verified|tested|delivered))\b|\b\d+\s*(?:years|clients|customers)\b', re.I)
 SECRET = re.compile(r'\b(?:sk-or-v1-|(?:sk|rk)_(?:live|test)_|am_us_|am_eu_|ghp_|whsec_)[A-Za-z0-9_-]+|\bbearer\s+\S+', re.I)
-EXCLUDED = ('unsafelabs', 'clankernation', 'bountybook', 'tentoftrials', 'agent-bounties', 'baozi.bet')
+EXCLUDED = ('unsafelabs', 'securebananalabs', 'clankernation', 'bountybook', 'tentoftrials',
+    'lobster-trap', 'bounty-plaza', 'awesome-agent-bounties', 'agent-bounties', 'baozi.bet')
 OFFERS = {
     'api-evidence': ('One approved public API/MCP flow, up to five endpoints, exact requests, evidence report and reproduction script', 99),
     'csv-cleanup': ('One sanitized CSV/JSON input, up to five explicit transformation rules, script, fixtures and exception report', 49),
@@ -193,11 +194,12 @@ class ClientCampaign:
         self.db, self.config, self.net, self.intelligence = db, config, net, intelligence
         self.client = client or httpx.AsyncClient(base_url='https://api.agentmail.to/v0/', timeout=20,
             trust_env=False, follow_redirects=False,
-            headers={'Authorization': 'Bearer ' + config.agentmail_api_key, 'User-Agent': 'BARMAN/1.8.0 (authorized client prospecting)'})
+            headers={'Authorization': 'Bearer ' + config.agentmail_api_key, 'User-Agent': 'BARMAN/1.8.1 (authorized client prospecting)'})
         self.holder = uuid.uuid4().hex
         self.wakeup = asyncio.Event(); self.lock = asyncio.Lock(); self.task = None
         self.heartbeat = 0
         self.last_error = None
+        self.preparation_outcome = 'not_run'
 
     @property
     def enabled(self):
@@ -233,6 +235,11 @@ class ClientCampaign:
             return conn.execute(sql, values).scalar_one()
         return self.db.rows(str(sql), values)[0]['n']
 
+    def assessments_today(self):
+        rows = self.db.rows('SELECT value FROM counters WHERE key=:k',
+            {'k': 'client-drafts:' + str(int(now()) // 86400)})
+        return rows[0]['value'] if rows else 0
+
     def status(self, private=False):
         state = self.snapshot()
         rows = self.db.rows('SELECT state,count(*) n FROM client_prospects GROUP BY state')
@@ -246,6 +253,10 @@ class ClientCampaign:
             'last_scan': state.get('last_scan', 0), 'next_scan': state.get('last_scan', 0) + (self.db.get('prospecting_interval_minutes') or 360) * 60,
             'scans': state.get('scans', 0), 'sources': state.get('sources', {}),
             'screening': state.get('screening', {}), 'pipeline_counts': counts,
+            'assessments_today': self.assessments_today(),
+            'assessment_daily_limit': self.db.get('prospecting_assessments_per_day') or 0,
+            'preparation_outcomes': state.get('preparation_outcomes', {}),
+            'direct_opportunities': state.get('direct_opportunities', []),
             'last_error': self.last_error or state.get('last_error'), 'spending_budget_cents': 0,
             'scope': 'Cloud discovery, source checks, free-model tailoring and limited first-contact service proposals. No automatic contracts, paid tools, repeated follow-ups or guaranteed clients.'}
         if private:
@@ -368,6 +379,33 @@ class ClientCampaign:
             sources['jobbi_multiple_boards'] = {'status': 'checked', 'query': query, 'rows': len(items), 'at': now()}
         except (NetworkError, ValueError, KeyError, TypeError, TimeoutError) as error:
             sources['jobbi_multiple_boards'] = {'status': 'unavailable', 'error': type(error).__name__, 'at': now()}
+        try:
+            payload = await self.json_source('https://community.n8n.io/c/jobs/13.json')
+            topics = [topic for topic in payload.get('topic_list', {}).get('topics', [])
+                if re.search(r'hiring|looking for|needed|wanted|paid', str(topic.get('title', '')), re.I)
+                and not re.search(r'for hire|for-hire|open to work', str(topic.get('title', '')), re.I)]
+            checked = 0
+            selected = [topics[(turn * 3 + index) % len(topics)] for index in range(min(3, len(topics)))] if topics else []
+            for topic in selected:
+                identifier = str(topic.get('id', ''))
+                if not re.fullmatch(r'\d{1,15}', identifier):
+                    continue
+                detail = await self.json_source('https://community.n8n.io/t/' + identifier + '.json')
+                first = next((post for post in detail.get('post_stream', {}).get('posts', [])
+                    if post.get('post_number') == 1), None)
+                if not first:
+                    continue
+                content = plain(first.get('cooked', ''))
+                published = datetime.fromisoformat(first['created_at'].replace('Z', '+00:00')).timestamp()
+                # This board closes replies routinely. Its published guidelines
+                # direct applicants to the author's email/form/DM; topic.closed
+                # does not itself withdraw the underlying work invitation.
+                candidates.append({'source_kind': 'discourse', 'source_url': 'https://community.n8n.io/t/' + identifier,
+                    'title': str(topic.get('title', ''))[:160], 'text': content, 'published_at': published})
+                checked += 1
+            sources['n8n_buyer_requests'] = {'status': 'checked', 'rows': checked, 'at': now()}
+        except (NetworkError, ValueError, KeyError, TypeError, TimeoutError) as error:
+            sources['n8n_buyer_requests'] = {'status': 'unavailable', 'error': type(error).__name__, 'at': now()}
         seeds = self.db.get('prospecting_seed_urls') or []
         for index in range(min(2, len(seeds))):
             url = seeds[(turn * 2 + index) % len(seeds)]
@@ -377,10 +415,19 @@ class ClientCampaign:
                 sources[url] = {'status': 'checked', 'at': now()}
             except (NetworkError, TimeoutError) as error:
                 sources[url] = {'status': 'unavailable', 'error': type(error).__name__, 'at': now()}
-        return candidates[:35], sources
+        return candidates[:40], sources
 
     async def refresh_candidate(self, row):
         url = row['source_url']; kind = row['source_kind']
+        if kind == 'discourse':
+            identifier = urlsplit(url).path.rsplit('/', 1)[-1]
+            if urlsplit(url).hostname != 'community.n8n.io' or not re.fullmatch(r'\d{1,15}', identifier):
+                raise ValueError('invalid_discourse_source')
+            item = await self.json_source('https://community.n8n.io/t/' + identifier + '.json')
+            first = next((post for post in item.get('post_stream', {}).get('posts', []) if post.get('post_number') == 1), None)
+            return {'source_kind': kind, 'source_url': url, 'title': row['title'],
+                'text': plain(first.get('cooked', '')) if first else '', 'closed': not first,
+                'published_at': datetime.fromisoformat(first['created_at'].replace('Z', '+00:00')).timestamp() if first else 0}
         if kind == 'hn':
             identifier = parse_qs(urlsplit(url).query).get('id', [''])[0]
             if not re.fullmatch(r'\d{1,15}', identifier):
@@ -399,18 +446,25 @@ class ClientCampaign:
         return {'source_kind': 'web', 'source_url': url, 'title': row['title'], 'text': await self.web_source(url)}
 
     async def prepare(self, candidate):
-        if qualify(candidate) or not self.enabled:
+        self.preparation_outcome = qualify(candidate) or ('paused' if not self.enabled else 'not_run')
+        if self.preparation_outcome != 'not_run':
             return False
         if self.db.rows('SELECT count(*) n FROM client_prospects')[0]['n'] >= 2000:
+            self.preparation_outcome = 'company_capacity'
             return False
         # Deduplicate known companies before inference. The model cannot select
         # another employee at a company already contacted.
         possible = emails_in(candidate['text'])
         if all(self.db.rows('SELECT domain FROM client_prospects WHERE domain=:d', {'d': domain_key(e.rsplit('@', 1)[1])}) for e in possible):
+            self.preparation_outcome = 'company_already_contacted'
             return False
         key = 'client-drafts:' + str(int(now()) // 86400)
         counts = self.db.rows('SELECT value FROM counters WHERE key=:k', {'k': key})
-        if (counts[0]['value'] if counts else 0) >= 6 or not self.intelligence or not self.intelligence.configured:
+        if (counts[0]['value'] if counts else 0) >= (self.db.get('prospecting_assessments_per_day') or 0):
+            self.preparation_outcome = 'assessment_daily_limit'
+            return False
+        if not self.intelligence or not self.intelligence.configured:
+            self.preparation_outcome = 'model_not_configured'
             return False
         self.db.inc(key)
         result = await self.intelligence.reply(json.dumps({'emails': possible, 'offers': list(OFFERS),
@@ -421,18 +475,22 @@ class ClientCampaign:
         if output:
             output['invitation_quote'] = invitation_excerpt(candidate['text'])
         if not valid_assessment(candidate, output):
+            self.preparation_outcome = ('model_declined' if output.get('eligible') is False else
+                'model_unavailable' if not result.get('ai_used') else 'model_output_rejected')
             self.db.inc('client-assessment:' + ('declined' if output.get('eligible') is False else 'unavailable_or_filtered'))
             return False
         email = output['recipient'].lower(); domain = domain_key(email.rsplit('@', 1)[1])
+        if self.db.rows('SELECT domain FROM client_prospects WHERE domain=:d', {'d': domain}):
+            self.preparation_outcome = 'company_already_contacted'
+            return False
         offer_id = output['offer_id']; scope, price = OFFERS[offer_id]
-        body = ("I am BARMAN, CeoAgentAI's AI agent working through Codex. I found your public work invitation: "
-            + candidate['source_url'] + '\n\n' + output['proposal'].strip()
-            + '\n\nProposed pilot: ' + scope + '. Proposed fixed total EUR ' + str(price)
-            + '. Inputs, acceptance, timing and payment terms need agreement before implementation.'
-            + '\n\nThis is an AI-produced service proposal, not a human CV. The operator handles contracts and required account verification. '
-            + 'No client work, outcome or availability guarantee is claimed.'
-            + '\nSource: ' + REPOSITORY + '\nOriginal work sample and menu: ' + PORTFOLIO
-            + "\n\nBARMAN - CeoAgentAI's AI agent. If unsuitable, a decline is enough; no repeated outreach is scheduled.")
+        body = ('Hello,\n\nI found your invitation: ' + candidate['source_url']
+            + '\n\n' + output['proposal'].strip()
+            + '\n\nProposed fixed-scope pilot, EUR ' + str(price) + ': ' + scope
+            + '. If useful, reply with one task and its expected result so we can agree scope, acceptance and terms before starting.'
+            + '\n\nOriginal work sample and service menu: ' + PORTFOLIO
+            + '\n\nBARMAN by CeoAgentAI — AI-produced service proposal. The operator handles commercial agreements and any required identity checks. '
+            + 'If unsuitable, a decline is enough; no repeated outreach is scheduled.')
         self.db.execute('''INSERT INTO client_prospects(domain,email,title,source_url,source_kind,state,reason,
             first_seen,checked_at,source_excerpt,invite_quote,offer_id,proposal_model,body,body_hash)
             VALUES(:d,:e,:title,:url,:kind,'queued','eligible_public_invitation',:t,:t,:excerpt,:invite,:offer,:model,:body,:hash)
@@ -441,6 +499,7 @@ class ClientCampaign:
             'excerpt': source_context(candidate['text'])[:1600], 'invite': output['invitation_quote'][:250],
             'offer': offer_id, 'model': str(result.get('model', ''))[:120], 'body': body,
             'hash': hashlib.sha256(body.encode()).hexdigest()})
+        self.preparation_outcome = 'proposal_prepared'
         return True
 
     async def send_one(self, row):
@@ -454,7 +513,7 @@ class ClientCampaign:
         row = current[0]
         try:
             fresh = await self.refresh_candidate(row)
-        except (NetworkError, TimeoutError):
+        except (NetworkError, TimeoutError, ValueError, KeyError, TypeError):
             self.db.execute("UPDATE client_prospects SET state='deferred',reason='source_recheck_unavailable',next_attempt_at=:u,checked_at=:t WHERE domain=:d",
                 {'u': now() + (self.db.get('prospecting_interval_minutes') or 360) * 60, 't': now(), 'd': row['domain']})
             return
@@ -527,14 +586,29 @@ class ClientCampaign:
                         state.update(last_scan=now(), scans=state.get('scans', 0) + 1, last_error=None)
                         self.db.set(SNAPSHOT, state)
                         candidates, sources = await self.collect(state)
-                        screening = {}
-                        prepared = 0
+                        screening, outcomes = {}, {}
+                        calls = 0
+                        direct = {item['source_url']: item for item in state.get('direct_opportunities', [])
+                            if now() - item.get('seen_at', 0) < 7 * 86400}
+                        # Source health survives a model timeout or restart.
+                        state.update(sources=sources); self.db.set(SNAPSHOT, state)
                         for candidate in candidates:
                             reason = qualify(candidate)
                             screening[reason or 'relevant_public_invitation'] = screening.get(reason or 'relevant_public_invitation', 0) + 1
-                            if not reason and self.enabled and prepared < 2:
-                                prepared += bool(await self.prepare(candidate))
-                        state.update(sources=sources, screening=screening)
+                            if reason == 'no_public_application_email':
+                                direct[candidate['source_url']] = {'title': candidate['title'][:180],
+                                    'source_url': candidate['source_url'], 'source_kind': candidate['source_kind'],
+                                    'seen_at': now(), 'state': 'submission_route_needs_review',
+                                    'note': 'Discovery only. Verify payment and use the source application route; no application has been sent.'}
+                            if not reason and self.enabled and calls < (self.db.get('prospecting_assessments_per_scan') or 0):
+                                before = self.assessments_today()
+                                await self.prepare(candidate)
+                                calls += max(0, self.assessments_today() - before)
+                                outcome = self.preparation_outcome
+                                outcomes[outcome] = outcomes.get(outcome, 0) + 1
+                                state.update(preparation_outcomes=outcomes); self.db.set(SNAPSHOT, state)
+                        state.update(sources=sources, screening=screening, preparation_outcomes=outcomes,
+                            direct_opportunities=list(direct.values())[-30:])
                         self.db.set(SNAPSHOT, state)
                     if self.enabled:
                         for row in self.db.rows("SELECT * FROM client_prospects WHERE state IN ('queued','deferred') AND next_attempt_at<=:t ORDER BY first_seen LIMIT 2", {'t': now()}):

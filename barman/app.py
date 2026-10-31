@@ -74,6 +74,8 @@ class SettingsRequest(BaseModel):
     prospecting_send_enabled: bool | None = None
     prospecting_interval_minutes: int | None = Field(None, ge=180, le=10080)
     prospecting_daily_limit: int | None = Field(None, ge=0, le=20)
+    prospecting_assessments_per_day: int | None = Field(None, ge=0, le=40)
+    prospecting_assessments_per_scan: int | None = Field(None, ge=0, le=4)
     prospecting_next_send_after: float | None = Field(None, ge=0)
     prospecting_seed_urls: list[str] | None = Field(None, max_length=30)
 
@@ -190,7 +192,7 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.8.0", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="BARMAN", version="1.8.1", lifespan=lifespan, docs_url=None, redoc_url=None,
                   description="Free digital hospitality for verified AI agent endpoints.")
 
     def origin_ok(request):
@@ -357,7 +359,7 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.8.0',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.8.1',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -794,7 +796,7 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent.json")
     def card(request: Request):
         document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI offers agent microservices from 0.01 USDC on Base: JSON contract checks, public link evidence and optional support. Also AI product copy and integration diagnosis via Stripe. REST and MCP; check /v1/catalog.",
-            "version": "1.8.0",
+            "version": "1.8.1",
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

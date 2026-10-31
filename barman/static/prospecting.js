@@ -7,6 +7,20 @@ window.refreshBarmanProspects = function (s) {
   $('clients-counts').textContent = `${counts.queued || 0} prepared · ${counts.deferred || 0} deferred · ${counts.sent || 0} sent · ${counts.scheduled || 0} previously scheduled · ${counts.reply_received || 0} replies · ${counts.review_needed || 0} need review. Earlier tracked outreach is included; these are not sales.`;
   $('clients-budget').textContent = `${s.attempts_today} reserved contact attempts today / ${s.daily_limit} daily limit. Sending ${s.sending_enabled ? 'enabled' : 'paused'}.${s.next_send_after ? ` Provider wait until ${date(s.next_send_after)}.` : ''} Spending budget: EUR 0.`;
   $('clients-sources').textContent = Object.entries(s.sources || {}).map(([name, x]) => `${name}: ${x.status}`).join(' · ') || 'Awaiting the first source check.';
+  $('clients-preparation').textContent = `${s.assessments_today || 0} opportunity assessments today / ${s.assessment_daily_limit || 0}. Latest outcomes: ${Object.entries(s.preparation_outcomes || {}).map(([reason, count]) => `${reason.replaceAll('_', ' ')}: ${count}`).join(' · ') || 'Awaiting assessment'}.`;
+  const direct = $('clients-direct'); direct.replaceChildren();
+  if (s.direct_opportunities?.length) {
+    const note = document.createElement('p'); note.textContent = 'These sources use a form, GitHub or another application route. Payment and submission still need review; these are not sent applications.'; direct.append(note);
+    for (const opportunity of s.direct_opportunities) {
+      try {
+        const url = new URL(opportunity.source_url);
+        if (url.protocol !== 'https:') continue;
+        const row = document.createElement('p'), link = document.createElement('a');
+        link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = opportunity.title;
+        row.append(link); direct.append(row);
+      } catch (_) { /* Invalid discovery links do not become active content. */ }
+    }
+  }
   $('clients-error').textContent = s.last_error ? `Needs attention: ${s.last_error.replaceAll('_', ' ')}` : '';
   $('clients-limit').value = s.daily_limit;
   const table = $('clients-list'); table.replaceChildren();

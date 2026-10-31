@@ -33,6 +33,7 @@ DEFAULTS = {
     "prospecting_enabled": False, "prospecting_send_enabled": False,
     "prospecting_interval_minutes": 360, "prospecting_daily_limit": 5,
     "prospecting_next_send_after": 0,
+    "prospecting_assessments_per_day": 30, "prospecting_assessments_per_scan": 4,
     "prospecting_seed_urls": ["https://araneux.com/work-with-us", "https://teamit.fi/partners/",
         "https://www.openchatstudio.com/open-opportunities/", "https://nextenvision.com/become-a-delivery-partner/",
         "https://www.packyapi.com/partners", "https://qatechxperts.com/partner/",
