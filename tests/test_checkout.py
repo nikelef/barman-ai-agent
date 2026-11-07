@@ -380,7 +380,7 @@ def test_api_acceptance_privacy_qa_and_pause_boundaries(config):
         assert client.post('/v1/checkout', json=body).status_code == 503
         assert client.get(path, headers={'Authorization': 'Bearer ' + receipt['receipt_token']}).status_code == 200
         dashboard = client.get('/dashboard')
-        assert client.get('/').content == dashboard.content
+        assert client.get('/').content == client.get('/services').content
         assert 'CeoAgentAI' in dashboard.text and 'id="checkout-form"' in dashboard.text
         assert 'id="payments"' in dashboard.text and '/static/checkout.js' in dashboard.text
         old_link = client.get('/bar', follow_redirects=False)

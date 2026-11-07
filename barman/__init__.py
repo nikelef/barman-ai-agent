@@ -1,4 +1,4 @@
-"""BARMAN: free digital hospitality for autonomous agents."""
+"""BARMAN: public integration evidence and bounded paid services."""
 
-__version__ = "1.8.1"
+__version__ = "1.9.0"
 

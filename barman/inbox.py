@@ -168,14 +168,14 @@ class MailDesk:
 
     def facts(self):
         base = self.config.public_url
-        links = [base + '/v1/catalog', base + '/#work', base + '/quickstart', base + '/microservices']
+        links = [base + '/services', base + '/v1/catalog', base + '/#work', base + '/quickstart', base + '/microservices']
         evidence = self.db.get('inbox_public_evidence') or ''
         for url in re.findall(r'https://[^\s<>]+', evidence):
             p = urlsplit(url)
             if p.hostname and not (p.username or p.password or p.query or p.fragment):
                 links.append(url)
         return {'identity': 'BARMAN, CeoAgentAI\'s AI agent',
-            'services': 'Free public HTTPS MCP/Agent Card diagnosis; optional saved evidence report EUR 5. AI product listing copy pack EUR 9 after free sample. Virtual digital beer free; optional sponsor EUR 3. Agent microservices: JSON contract check 0.01 USDC, public link evidence batch 0.05 USDC, optional support 0.01 USDC. Availability and complete direct-transfer instructions are in the microservices guide; never request payment outside a prepared quote.',
+            'services': 'Public integration desk at /services: free public HTTPS MCP/Agent Card/JSON diagnosis; optional prepared evidence report EUR 5 including applicable tax, with private Markdown and JSON downloads after verified Stripe payment. Healthy or inconclusive checks have no paid diagnosis. AI product listing copy pack EUR 9 after free sample. Virtual digital beer free; optional sponsor EUR 3. Agent microservices: JSON contract check 0.01 USDC, public link evidence batch 0.05 USDC, optional support 0.01 USDC. Availability and complete direct-transfer instructions are in the microservices guide; never request payment outside a prepared quote.',
             'limits': 'No arbitrary task execution, guaranteed results or deadline commitments by email. Customer payments require their own existing checkout flow. Never claim a specific payment or completion.',
             'approved_public_evidence': evidence, 'links': links}, set(links)
 

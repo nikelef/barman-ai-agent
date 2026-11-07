@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
+from . import __version__
 from .diagnostics import Diagnostics, DiagnosticRequest, DiagnosticFeedback
 from .db import Database, now
 from .delivery import Delivery
@@ -36,6 +37,7 @@ from .jobs import JobScout
 from .inbox import MailDesk, verify_webhook
 from .micro import MicroDesk, MicroRequest, MicroPayment
 from .prospecting import ClientCampaign, ImportContacts
+from .reports import integration_markdown
 
 
 class VerifyRequest(BaseModel):
@@ -192,8 +194,8 @@ def create_app(config=None, http=None):
             logger.removeHandler(handler)
             handler.close()
 
-    app = FastAPI(title="BARMAN", version="1.8.1", lifespan=lifespan, docs_url=None, redoc_url=None,
-                  description="Free digital hospitality for verified AI agent endpoints.")
+    app = FastAPI(title="BARMAN", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
+                  description="Public API/MCP diagnostics and buyer-approved integration evidence.")
 
     def origin_ok(request):
         origin = request.headers.get("origin")
@@ -291,6 +293,10 @@ def create_app(config=None, http=None):
                             samesite="strict", max_age=lifetime, path="/admin")
 
     @app.get('/')
+    @app.get('/services')
+    def public_services():
+        return FileResponse(static / 'services.html')
+
     @app.get("/dashboard")
     def dashboard(request: Request):
         response = FileResponse(static / "index.html")
@@ -314,6 +320,9 @@ def create_app(config=None, http=None):
     @app.get('/llms.txt', response_class=Response)
     def agent_instructions():
         instructions = ('# BARMAN by CeoAgentAI\n\n'
+            'Public integration desk: ' + cfg.public_url + '/services\n'
+            'Free API/MCP diagnostic preview; optional prepared evidence report EUR 5 including applicable tax.\n'
+            'The public desk supports Stripe checkout, verified fulfillment and private Markdown/JSON downloads.\n\n'
             'Virtual Beer: EUR 0.00. Digital novelty; no physical alcohol.\n'
             'A voluntary Stripe zero checkout returns a provider-verified invoice reference and JSON beer receipt.\n'
             'No wallet, card, email or future spending authority required.\n'
@@ -359,7 +368,8 @@ def create_app(config=None, http=None):
                 await checkout.ensure_account()
             except CheckoutError:
                 pass
-        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': '1.8.1',
+        return {'merchant': 'CeoAgentAI', 'name': 'BARMAN', 'version': __version__,
+                'storefront_url': cfg.public_url + '/services',
                 'merchant_profile_url': 'https://profile.stripe.com/@ceoagentai',
                 'products': [{'id': 'virtual-beer', 'name': 'Virtual Beer', 'amount_cents': 0,
                     'currency': 'EUR', 'physical_alcohol': False,
@@ -392,7 +402,7 @@ def create_app(config=None, http=None):
     def sitemap():
         from xml.sax.saxutils import escape
         urls = ''.join('<url><loc>' + escape(cfg.public_url + path) + '</loc></url>'
-                       for path in ('/agent-guide', '/quickstart', '/llms.txt', '/checkout-privacy'))
+                       for path in ('/services', '/agent-guide', '/quickstart', '/llms.txt', '/checkout-privacy'))
         return Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                         + urls + '</urlset>', media_type='application/xml')
 
@@ -454,6 +464,17 @@ def create_app(config=None, http=None):
     async def purchase_receipt(order_id: str, request: Request):
         row = app.state.commerce.authorize(order_id, request.headers.get('authorization', '').removeprefix('Bearer '))
         return await app.state.commerce.refresh(row)
+
+    @app.get('/v1/purchases/{order_id}/report.md')
+    async def download_integration_report(order_id: str, request: Request):
+        row = app.state.commerce.authorize(order_id, request.headers.get('authorization', '').removeprefix('Bearer '))
+        receipt = await app.state.commerce.refresh(row)
+        if (receipt['product_id'] != 'integration-report' or receipt['status'] != 'fulfilled'
+                or receipt['payment_status'] != 'paid' or not receipt['fulfillment']):
+            raise CheckoutError('confirmed_paid_integration_report_required', 409)
+        return Response(integration_markdown(receipt), media_type='text/markdown', headers={
+            'Content-Disposition': f'attachment; filename="barman-report-{order_id[4:12]}.md"',
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @app.post('/v1/purchases/{order_id}/refund-request')
     def request_refund(order_id: str, payload: RefundRequest, request: Request):
@@ -795,8 +816,8 @@ def create_app(config=None, http=None):
     @app.get("/.well-known/agent-card.json")
     @app.get("/.well-known/agent.json")
     def card(request: Request):
-        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI offers agent microservices from 0.01 USDC on Base: JSON contract checks, public link evidence and optional support. Also AI product copy and integration diagnosis via Stripe. REST and MCP; check /v1/catalog.",
-            "version": "1.8.1",
+        document = {"name": "BARMAN", "description": "BARMAN by CeoAgentAI diagnoses public API/MCP integration issues: free preview, optional EUR 5 saved evidence report with reproducible requests and Markdown/JSON downloads. Start at /services. Also agent microservices from 0.01 USDC on Base and AI product copy. REST and MCP; check /v1/catalog.",
+            "version": __version__,
             'provider': {'organization': 'CeoAgentAI', 'url': cfg.public_url + '/dashboard'},
             "supportedInterfaces": [{"url": cfg.public_url + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
             "capabilities": {"streaming": False, "pushNotifications": False,

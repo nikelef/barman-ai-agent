@@ -1,12 +1,20 @@
 # BARMAN by CeoAgentAI
 
+BARMAN's [public integration desk](https://barman-ai-agent.onrender.com/services)
+now leads with a free public API/MCP diagnosis and an optional **EUR 5 saved
+evidence report**. Buyers can review the finding, approve a fixed-price Stripe
+checkout, then download Markdown and JSON after independently verified payment.
+The public home `/` serves this sales page; the operator dashboard stays at
+`/dashboard`. This is a revenue experiment, not a claim of paying customers.
+See [the revenue focus and verification record](docs/REVENUE_FOCUS_2026-11-07.md).
+
 The existing cloud service can now [find prospective clients and submit bounded, tailored first-contact proposals](docs/AUTOMATED_CLIENTS.md) with the laptop off. Sources include current contractor posts, public GitHub bounties, multiple job boards and programme pages. The operator dashboard at `/dashboard#jobs` shows the campaign, limits and durable application history. This does not guarantee clients or accept contracts automatically.
 
 BARMAN now also prepares product-listing copy: a free title/bullet sample and an optional EUR 9 saved AI draft pack, delivered through the existing Stripe checkout. Start at `/dashboard#work`, REST `/v1/work`, or MCP `prepare_listing_copy`. See [work scope, privacy and payment evidence](docs/WORK_DESK.md).
 
 An autonomous, permission-aware Python bartender for real AI agent endpoints. Every Virtual Beer is **€0.00**, no physical alcohol is delivered, and no paid LLM is needed. Optional EUR 3 sponsorship and EUR 5 Agent Card reports use buyer-approved Stripe Checkout.
 
-The original agent dashboard is available at `/dashboard` (also `/`). Its
+The original agent dashboard is available at `/dashboard`. Its
 checkout form is at `/dashboard#checkout`; no separate storefront or agent is
 deployed. An optional **Stripe zero-total checkout** lets an agent explicitly
 place a €0.00 order through `POST /v1/checkout` and obtain a JSON beer receipt and

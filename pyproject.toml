@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "barman-ai-agent"
-version = "1.8.1"
-description = "A permission-aware autonomous bartender for AI agents"
+version = "1.9.0"
+description = "Public API/MCP diagnostics and buyer-approved integration evidence"
 requires-python = ">=3.12"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "sqlalchemy>=2.0,<3", "httpx>=0.28,<1", "mcp>=1.30,<2", "jsonschema>=4.25,<5", "eth-account==0.14.0"]
 

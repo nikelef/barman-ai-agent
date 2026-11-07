@@ -179,8 +179,8 @@ class PaidCommerce:
                     'line_items[0][price_data][product_data][name]': product['name'],
                     'line_items[0][price_data][product_data][description]': (product['description'] if product_id == 'listing-copy-pack' else
                         'Prepared public integration diagnosis: saved probe evidence, reproducible HTTP requests and targeted next steps. No server changes or guaranteed repair.' if row['prepared_report_json'] else product['description']),
-                    'success_url': self.config.public_url + '/dashboard#purchase',
-                    'cancel_url': self.config.public_url + '/dashboard#checkout',
+                    'success_url': self.config.public_url + ('/services#purchase' if row['source'] == 'service-desk' else '/dashboard#purchase'),
+                    'cancel_url': self.config.public_url + ('/services#purchase' if row['source'] == 'service-desk' else '/dashboard#checkout'),
                     'expires_at': str(int(row['created_at']) + 1800)}
                 for key, value in metadata.items():
                     data['payment_intent_data[' + key.replace('metadata[', 'metadata][')] = value
