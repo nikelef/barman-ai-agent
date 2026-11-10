@@ -34,6 +34,7 @@ from .mcp_server import build_mcp
 from .intelligence import Intelligence, ChatRequest
 from .work import WorkDesk, WorkRequest
 from .jobs import JobScout
+from .rentahuman import RentAHumanUpdate
 from .inbox import MailDesk, verify_webhook
 from .micro import MicroDesk, MicroRequest, MicroPayment
 from .prospecting import ClientCampaign, ImportContacts
@@ -66,6 +67,9 @@ class SettingsRequest(BaseModel):
     jobs_enabled: bool | None = None
     jobs_interval_minutes: int | None = Field(None, ge=60, le=1440)
     jobs_agent_kid: str | None = Field(None, pattern=r'^(?:agent-[a-f0-9]{6,40})?$')
+    rentahuman_enabled: bool | None = None
+    rentahuman_interval_minutes: int | None = Field(None, ge=60, le=1440)
+    rentahuman_reply_check_minutes: int | None = Field(None, ge=30, le=1440)
     inbox_enabled: bool | None = None
     inbox_auto_reply: bool | None = None
     inbox_poll_minutes: int | None = Field(None, ge=1, le=60)
@@ -686,6 +690,20 @@ def create_app(config=None, http=None):
     @app.get('/admin/jobs', dependencies=[Depends(admin)])
     def jobs_status():
         return {**app.state.jobs.status(private=True), 'prospecting': app.state.campaign.status(private=True)}
+
+    @app.get('/admin/jobs/rentahuman', dependencies=[Depends(admin)])
+    def rentahuman_status():
+        return app.state.jobs.rentahuman.status(private=True)
+
+    @app.patch('/admin/jobs/rentahuman/{bounty_id}', dependencies=[Depends(admin)])
+    def rentahuman_progress(bounty_id: str, payload: RentAHumanUpdate):
+        try:
+            app.state.jobs.rentahuman.record(bounty_id, payload.action)
+        except LookupError:
+            raise HTTPException(404, 'Unknown RentAHuman job') from None
+        except ValueError:
+            raise HTTPException(422, 'Invalid RentAHuman progress update') from None
+        return app.state.jobs.rentahuman.status(private=True)
 
     @app.get('/admin/prospecting', dependencies=[Depends(admin)])
     def prospecting_status():

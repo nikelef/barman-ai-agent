@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from .db import now
 from .intelligence import redact
+from .rentahuman import RentAHumanDesk
 
 
 SOURCES = {
@@ -117,6 +118,7 @@ def listings(source, payload):
 class JobScout:
     def __init__(self, db, http, intelligence=None):
         self.db, self.http, self.intelligence = db, http, intelligence
+        self.rentahuman = RentAHumanDesk(db, http)
         self.lock = asyncio.Lock()
 
     @property
@@ -140,6 +142,7 @@ class JobScout:
             'venue_reported_earned_usd': s.get('venue_reported_earned_usd'),
             'payout_ready': s.get('payout_ready', False), 'tracking_status': s.get('tracking_status', 'not_configured'),
             'spending_budget_cents': 0, 'outgoing_payments_enabled': False,
+            'rentahuman': self.rentahuman.status(private=private),
             'automation': 'Scheduled search, screening, application drafts and existing-claim checks. '
                 'External applications and delivery require an eligible connection and reviewed work.',
             'last_error': s.get('last_error')}
@@ -154,7 +157,7 @@ class JobScout:
         s = self.snapshot()
         scan = s.get('last_scan', 0) + (self.db.get('jobs_interval_minutes') or 60) * 60
         check = s.get('claim_check_at', 0) + 900 if self.db.get('jobs_agent_kid') else scan
-        return max(30, min(scan, check) - now())
+        return min(max(30, min(scan, check) - now()), self.rentahuman.delay())
 
     async def check_claims(self, state):
         kid = self.db.get('jobs_agent_kid') or ''
@@ -198,6 +201,7 @@ class JobScout:
         if not self.enabled or self.db.get('state') != 'running' or self.lock.locked():
             return
         async with self.lock:
+            await self.rentahuman.cycle()
             state = self.snapshot()
             state.pop('last_error', None)
             t = now()

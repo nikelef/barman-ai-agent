@@ -5,6 +5,7 @@ The hosted BARMAN worker performs recurring job discovery after the operator ena
 ## Current automation
 
 - Read the public Frantic, uGig and SwarmMemo APIs every 60 minutes.
+- When separately enabled, search RentAHuman's public remote listings hourly, prepare up to five truthful digital-work drafts per scan and track operator-reported applications with two-hour reply-check reminders. See [the RentAHuman workflow](RENTAHUMAN.md); applications and private reply checks remain with the person.
 - Separate advertised funded openings, unverified budgets, unavailable/private tasks, upfront-payment offers, and credit-only work.
 - Check the selected Frantic identity's existing claims every 15 minutes, including delivery deadlines, missing evidence and payout setup.
 - Prepare at most two application drafts per UTC day using the existing provider-verified free OpenRouter models. Drafts are saved for review and are never represented as sent, hired or paid.

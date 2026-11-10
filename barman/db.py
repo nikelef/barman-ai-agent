@@ -26,6 +26,8 @@ DEFAULTS = {
     "community_enabled": True, "community_cursor": "", "community_announcement": "",
     "community_room_ready": False, "community_last_poll": 0, "community_status": "not_configured",
     "jobs_enabled": False, "jobs_interval_minutes": 60, "jobs_agent_kid": "",
+    "rentahuman_enabled": False, "rentahuman_interval_minutes": 60,
+    "rentahuman_reply_check_minutes": 120,
     "inbox_enabled": False, "inbox_auto_reply": True, "inbox_poll_minutes": 5,
     "inbox_replies_per_day": 20,
     "inbox_public_evidence": "",
@@ -68,6 +70,11 @@ class Database:
 
         statements = [
             "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS rentahuman_jobs(
+                bounty_id TEXT PRIMARY KEY,listing_json TEXT NOT NULL,
+                first_seen REAL NOT NULL,last_seen REAL NOT NULL,
+                workflow TEXT NOT NULL DEFAULT 'draft',applied_at REAL NOT NULL DEFAULT 0,
+                reply_checked_at REAL NOT NULL DEFAULT 0,workflow_updated_at REAL NOT NULL DEFAULT 0)""",
             "CREATE TABLE IF NOT EXISTS seen_agents(id TEXT PRIMARY KEY,first_at REAL NOT NULL)",
             """CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, card_url TEXT NOT NULL,
