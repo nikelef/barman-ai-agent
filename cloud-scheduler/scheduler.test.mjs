@@ -25,16 +25,16 @@ test("not due means no web-service keep-alive request",async()=>{
   const result=await runScheduledDiscovery(db,cfg,()=>{throw new Error("Should not contact Render");},()=>100000);
   assert.equal(result.status,"not_due");assert.equal(db.writes.cloud_scheduler_last_check,100000);
 });
-test("enabled mail and job workers stay awake between discovery runs",async()=>{
+test("the two-hour scheduler wakes enabled mail or job workers even when discovery isn't due",async()=>{
   for(const enabled of [{inbox_enabled:true},{jobs_enabled:true}]) {
     const db=database({last_discovery:99999,...enabled});let calls=0;
     const result=await runScheduledDiscovery(db,cfg,async()=>{calls++;return Response.json({status:'ok'});},()=>100000);
     assert.equal(result.status,'worker_awake');assert.equal(calls,1);
-    assert.equal(db.writes.cloud_scheduler_interval_minutes,5);
+    assert.equal(db.writes.cloud_scheduler_interval_minutes,120);
     assert.equal(db.writes.cloud_scheduler_mode,'active_workers');
   }
 });
-test("pausing suspends keep-awake traffic even when mail is enabled",async()=>{
+test("pausing skips scheduled wakes even when mail is enabled",async()=>{
   const result=await runScheduledDiscovery(database({state:'paused',inbox_enabled:true}),cfg,()=>{throw new Error('No requests');},()=>100000);
   assert.equal(result.status,'paused');
 });

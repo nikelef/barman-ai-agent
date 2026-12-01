@@ -232,6 +232,24 @@ def test_admin_controls_and_session_security(config):
         assert client.post("/admin/control", json={"action": "pause"}, headers={"Origin": config.public_url}).status_code == 200
 
 
+def test_scheduler_health_uses_configured_interval(config, monkeypatch):
+    app = create_app(config, FakeHTTP())
+    with TestClient(app) as client:
+        db = app.state.db
+        db.set("cloud_scheduler_provider", "neon-functions")
+        db.set("cloud_scheduler_interval_minutes", 120)
+        db.set("cloud_scheduler_last_check", 100_000)
+        headers = {"Authorization": "Bearer " + config.admin_token}
+
+        monkeypatch.setattr("barman.app.now", lambda: 100_000 + 90 * 60)
+        scheduler = client.get("/admin/metrics", headers=headers).json()["scheduler"]
+        assert scheduler["interval_minutes"] == 120
+        assert scheduler["healthy"] is True
+
+        monkeypatch.setattr("barman.app.now", lambda: 100_000 + 126 * 60)
+        assert client.get("/admin/metrics", headers=headers).json()["scheduler"]["healthy"] is False
+
+
 def test_verified_inbound_flow_and_duplicates(config):
     net = FakeHTTP()
     app = create_app(config, net)

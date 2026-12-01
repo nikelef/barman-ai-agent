@@ -5,17 +5,17 @@ export async function runScheduledDiscovery(pool, config, invoke = fetch, clock 
   const settings = Object.fromEntries(rows.rows.map(row => [row.key, JSON.parse(row.value)]));
   await set("cloud_scheduler_provider", "neon-functions");
   await set("cloud_scheduler_last_check", timestamp);
-  await set("cloud_scheduler_interval_minutes", 5);
+  // Match the production Neon trigger's two-hour cadence.
+  await set("cloud_scheduler_interval_minutes", 120);
   if (config.dryRun) return {status: "validation_only", pc_required: false};
   if (settings.state !== "running") {
     await set("cloud_scheduler_status", "paused");
     return {status: "paused", pc_required: false};
   }
-  // Enabled mail/job workers need a process between discovery runs. The cloud
-  // trigger contacts Render every five minutes, independently of any browser.
-  const keepAwake = settings.inbox_enabled === true || settings.jobs_enabled === true;
-  await set("cloud_scheduler_mode", keepAwake ? "active_workers" : "discovery_when_due");
-  if (!keepAwake && timestamp - Number(settings.last_discovery || 0) < Number(settings.discovery_interval_minutes || 360) * 60) {
+  // Wake Render for enabled mail/job workers even when discovery isn't due.
+  const hasPollingWorkers = settings.inbox_enabled === true || settings.jobs_enabled === true;
+  await set("cloud_scheduler_mode", hasPollingWorkers ? "active_workers" : "discovery_when_due");
+  if (!hasPollingWorkers && timestamp - Number(settings.last_discovery || 0) < Number(settings.discovery_interval_minutes || 360) * 60) {
     await set("cloud_scheduler_status", "waiting_until_due");
     return {status: "not_due", pc_required: false};
   }

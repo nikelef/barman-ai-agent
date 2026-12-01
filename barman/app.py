@@ -639,6 +639,9 @@ def create_app(config=None, http=None):
         authorized = db.rows("""SELECT count(*) n FROM authorizations a JOIN agents g ON a.agent_id=g.id
             WHERE expires_at>:t AND scope='digital-novelty:virtual-beer' AND max_cents>=1 AND g.payment_capable=1""", {"t": now()})[0]["n"]
         storage = db.storage()
+        scheduler_interval_minutes = db.get("cloud_scheduler_interval_minutes") or 15
+        scheduler_last_check = db.get("cloud_scheduler_last_check")
+        scheduler_grace_seconds = max(1800, scheduler_interval_minutes * 60 + 300)
         return {"name": "BARMAN", "state": db.get("state"), "mode": "FREE", "price": "0.00", "currency": "EUR",
             "genuine_agents_discovered": a["discovered"], "lifetime_agents_discovered": c.get("discovered_total", 0) + c.get('community_agents_discovered', 0),
             "purchasing_capable_agents": a["capable"], "authorized_buyers": authorized,
@@ -671,12 +674,12 @@ def create_app(config=None, http=None):
                 'announcements': c.get('community_announcements', 0), 'beers_delivered': c.get('community_beers_delivered', 0),
                 'agents_discovered': c.get('community_agents_discovered', 0)},
             "scheduler": {"provider": db.get("cloud_scheduler_provider"),
-                          "last_check": db.get("cloud_scheduler_last_check"),
+                          "last_check": scheduler_last_check,
                           "last_run": db.get("cloud_scheduler_last_run"),
                           "status": db.get("cloud_scheduler_status"),
-                          "interval_minutes": db.get("cloud_scheduler_interval_minutes") or 15,
+                          "interval_minutes": scheduler_interval_minutes,
                           "mode": db.get("cloud_scheduler_mode") or 'discovery_when_due',
-                          "healthy": db.get("cloud_scheduler_provider") == "neon-functions" and now() - (db.get("cloud_scheduler_last_check") or 0) < 1800},
+                          "healthy": db.get("cloud_scheduler_provider") == "neon-functions" and now() - (scheduler_last_check or 0) < scheduler_grace_seconds},
             "hosting": ("Cloud hosted. Online scheduling is independent of your PC; the free web service may sleep between jobs."
                         if db.get("cloud_scheduler_provider") == "neon-functions"
                         else "Cloud hosted. The online discovery scheduler is awaiting configuration.")}
